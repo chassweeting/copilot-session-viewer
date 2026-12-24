@@ -1,0 +1,14 @@
+[package]
+name = "session-tui"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.93"
+description = "Explore a Copilot CLI session locally without executing its contents"
+license = "MIT"
+repository = "https://github.com/chassweeting/copilot-session-viewer"
+publish = false
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

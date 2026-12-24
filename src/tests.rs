@@ -1,0 +1,573 @@
+//! End-to-end checks: write a log, press keys, read the screen.
+
+use std::collections::VecDeque;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use crate::browse::browse;
+use crate::picker::{PickerFilter, SessionCache, choose_session, workspace_metadata};
+use crate::screen::{Cell, Key, REVERSE, Screen, Terminal};
+use crate::search::SearchField;
+use crate::session::{Input, read_snapshot, refresh_snapshot, session_elapsed};
+use crate::shell::Launches;
+use crate::text::{column, shorten, wrap_words};
+
+const CHILD: &str = "12345678-1111-2222-3333-444444444444";
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let unique = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("session-tui-{}-{unique}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    /// Create `<id>/events.jsonl` from event lines.
+    fn session(&self, id: &str, events: &[String]) -> PathBuf {
+        let path = self.0.join(id).join("events.jsonl");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, events.concat()).unwrap();
+        path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// One log line; `data` is the inside of a JSON object.
+fn event(kind: &str, second: usize, data: &str) -> String {
+    format!(
+        "{{\"type\":\"{kind}\",\"timestamp\":\"2026-01-01T00:00:{second:02}Z\",\"data\":{{{data}}}}}\n"
+    )
+}
+
+/// Start and completion of one tool call.
+fn call(id: &str, second: usize, tool: &str, args: &str, result: &str) -> String {
+    let start = format!(r#""toolName":"{tool}","toolCallId":"{id}","arguments":{{{args}}}"#);
+    let done = format!(r#""toolCallId":"{id}",{result}"#);
+    event("tool.execution_start", second, &start)
+        + &event("tool.execution_complete", second + 1, &done)
+}
+
+fn usage(second: usize, model: &str, input: u64) -> String {
+    let data = format!(r#""usage":{{"model":"{model}","inputTokens":{input},"outputTokens":1}}"#);
+    event("session.usage_record", second, &data)
+}
+
+fn parse(events: &[String]) -> Vec<Rc<Input>> {
+    let dir = TempDir::new();
+    read_snapshot(&dir.session("log", events)).unwrap().inputs
+}
+
+fn append(path: &Path, text: &str) {
+    let mut log = OpenOptions::new().append(true).open(path).unwrap();
+    log.write_all(text.as_bytes()).unwrap();
+}
+
+/// Plays keys and keeps the frame that was showing when each was pressed.
+struct Script {
+    size: (usize, usize),
+    keys: VecDeque<Key>,
+    shown: String,
+    frames: Vec<String>,
+    /// The highlighted text in each frame.
+    selected: Vec<String>,
+    highlight: String,
+    /// Appended to a log just before the first `Key::Tick`.
+    growth: Option<(PathBuf, String)>,
+}
+
+impl Script {
+    fn new(size: (usize, usize), keys: &[Key]) -> Self {
+        Self {
+            size,
+            keys: keys.iter().copied().collect(),
+            shown: String::new(),
+            frames: Vec::new(),
+            selected: Vec::new(),
+            highlight: String::new(),
+            growth: None,
+        }
+    }
+
+    fn browse(&mut self, path: &Path) {
+        let snapshot = read_snapshot(path).unwrap();
+        browse(&mut Screen::new(self).unwrap(), snapshot, path, None).unwrap();
+        assert!(self.keys.is_empty(), "unused keys: {:?}", self.keys);
+    }
+}
+
+impl Terminal for Script {
+    fn size(&mut self) -> io::Result<(usize, usize)> {
+        Ok(self.size)
+    }
+
+    fn draw(&mut self, rows: &[Vec<Cell>]) -> io::Result<()> {
+        let highlight = rows
+            .iter()
+            .flatten()
+            .filter(|cell| cell.attr & REVERSE != 0);
+        let text = |row: &Vec<Cell>| row.iter().map(|cell| cell.text.as_str()).collect();
+        let rows: Vec<String> = rows.iter().map(text).collect();
+        self.shown = rows.join("\n");
+        self.highlight = highlight.map(|cell| cell.text.as_str()).collect();
+        Ok(())
+    }
+
+    fn read_key(&mut self, _: Option<Duration>) -> io::Result<Key> {
+        if self.shown.contains("Linking sessions") {
+            std::thread::sleep(Duration::from_millis(1));
+            return Ok(Key::Tick);
+        }
+        self.frames.push(self.shown.clone());
+        self.selected.push(self.highlight.clone());
+        let key = self.keys.pop_front().expect("script ran out of keys");
+        if key == Key::Tick
+            && let Some((path, text)) = self.growth.take()
+        {
+            append(&path, &text);
+        }
+        Ok(key)
+    }
+}
+
+/// A parent that launched one Copilot child, and the child's own log.
+fn linked_sessions(dir: &TempDir) -> PathBuf {
+    let resume = format!(
+        r#""result":{{"content":"Resume  copilot --resume={CHILD}\n<shellId: 7 completed with exit code 0>"}}"#
+    );
+    let parent = dir.session(
+        "parent",
+        &[
+            event("user.message", 0, r#""content":"Implement""#),
+            event("assistant.turn_start", 1, ""),
+            call(
+                "a",
+                2,
+                "bash",
+                r#""command":"cd repo && copilot --name check -p review""#,
+                &resume,
+            ),
+        ],
+    );
+    dir.session(
+        CHILD,
+        &[
+            event("session.start", 2, &format!(r#""sessionId":"{CHILD}""#)),
+            event("user.message", 2, r#""content":"Review it""#),
+            usage(3, "reviewer", 12),
+            event(
+                "tool.execution_start",
+                5,
+                r#""toolName":"view","toolCallId":"v""#,
+            ),
+            event(
+                "assistant.message",
+                6,
+                r#""phase":"final_answer","content":"**No blockers.**\nFinal detail.""#,
+            ),
+            event("session.shutdown", 7, ""),
+        ],
+    );
+    parent
+}
+
+#[test]
+fn attributes_metrics_and_final_answers_to_their_input() {
+    let inputs = parse(&[
+        event(
+            "user.message",
+            0,
+            r#""content":"First","interactionId":"i","messageId":"a""#,
+        ),
+        event("assistant.turn_start", 1, r#""interactionId":"i""#),
+        usage(2, "one", 100),
+        usage(3, "two", 200),
+        event(
+            "user.message",
+            4,
+            r#""content":"Follow-up","interactionId":"i","messageId":"b""#,
+        ),
+        event(
+            "assistant.message",
+            5,
+            r#""phase":"final_answer","interactionId":"i","originatingMessageId":"a""#,
+        ),
+        event("abort", 7, r#""interactionId":"i""#),
+    ]);
+    assert_eq!(inputs[0].models, ["one", "two"]);
+    assert_eq!(inputs[0].total(|usage| usage.input), Some(300));
+    assert_eq!(inputs[0].total(|usage| usage.cache_read), None);
+    let elapsed: Vec<String> = inputs.iter().map(|i| session_elapsed(i).label).collect();
+    assert_eq!(elapsed, ["5.0s", "-"]);
+}
+
+#[test]
+fn marks_an_interruption_until_a_final_answer_replaces_it() {
+    let mut events = vec![
+        event("user.message", 0, r#""content":"Work","interactionId":"a""#),
+        event("abort", 3, r#""interactionId":"a""#),
+    ];
+    let elapsed = session_elapsed(&parse(&events)[0]);
+    assert_eq!((elapsed.label.as_str(), elapsed.marker), ("3.0s", '×'));
+    events.push(event(
+        "assistant.message",
+        5,
+        r#""interactionId":"a","phase":"final""#,
+    ));
+    let elapsed = session_elapsed(&parse(&events)[0]);
+    assert_eq!((elapsed.label.as_str(), elapsed.marker), ("5.0s", ' '));
+}
+
+#[test]
+fn only_a_matching_successful_recheck_clears_a_warning() {
+    let check = |i: usize, command: &str, code: u8, output: &str| {
+        let result = format!(
+            r#""success":true,"result":{{"content":"{output}\n<shellId: s completed with exit code {code}>"}}"#
+        );
+        let args = format!(r#""command":"{command}""#);
+        call(&i.to_string(), i, "bash", &args, &result)
+    };
+    let mut events = vec![
+        event("user.message", 0, r#""content":"Lint""#),
+        event("assistant.turn_start", 1, ""),
+        check(2, "ruff check a.py", 1, "Found 1 error."),
+        check(3, "ruff check b.py", 0, "All checks passed!"),
+        check(4, "ruff check a.py || true", 0, "All checks passed!"),
+        check(5, "ruff check a.py", 0, ""),
+    ];
+    let before = &parse(&events)[0].tools[0];
+    assert!(before.flagged);
+    assert_eq!(before.fields()[3], "Lint: no passing recheck found");
+    events.push(check(6, "ruff check a.py", 0, "All checks passed!"));
+    let after = &parse(&events)[0].tools[0];
+    assert!(!after.flagged);
+    assert_eq!(after.fields()[3], "Lint recheck passed");
+}
+
+#[test]
+fn denied_calls_do_not_expose_the_raw_error() {
+    let denied = r#""success":false,"error":{"code":"denied","message":"Permission denied because no interactive user response was available. private detail"}"#;
+    let input = &parse(&[
+        event("user.message", 0, r#""content":"Go""#),
+        event("assistant.turn_start", 1, ""),
+        call("a", 2, "skill", r#""skill":"review""#, denied),
+    ])[0];
+    assert_eq!(input.tools[0].fields()[3], "Permission required");
+    assert!(!input.tools[0].diagnostic.contains("private detail"));
+}
+
+#[test]
+fn drills_from_an_input_into_its_child_session() {
+    use Key::*;
+    let dir = TempDir::new();
+    let path = linked_sessions(&dir);
+    let keys = [Right, Down, Right, Right, Left, Char('b'), Char('q')];
+    let mut script = Script::new((30, 150), &keys);
+    script.browse(&path);
+    let frames = &script.frames;
+    assert!(frames[0].contains("▸  Implement · 1 child"));
+    assert!(frames[1].contains("▾  Implement · 1 child"));
+    assert!(frames[1].contains("└─ check (12345678)"));
+    assert!(frames[3].starts_with("Implement › check (12345678)"));
+    assert!(frames[3].contains("› ▸ Child reported: No blockers."));
+    assert!(!frames[3].contains("Final detail."));
+    assert!(frames[4].contains("Final detail."));
+    assert_eq!(frames[3], frames[5]);
+}
+
+#[test]
+fn commands_after_the_prompt_need_exactly_one_child_id() {
+    const OTHER: &str = "87654321-1111-2222-3333-444444444444";
+    let logged = "copilot --name check -p review > log 2>&1; status=$?; tail log; exit $status";
+    let named = format!("copilot --session-id {CHILD} -p review; true");
+    let resumed = format!("copilot -p review; copilot --resume={OTHER} -p more");
+    let id = |id: &str| format!("Resume  copilot --resume={id}\n");
+    let cases = [
+        (logged, id(CHILD), Some(CHILD)),
+        (logged, id(CHILD) + &id(OTHER), None),
+        (logged, String::new(), None),
+        (&named, id(CHILD), Some(CHILD)),
+        (&named, String::new(), None),
+        (&resumed, id(OTHER), None),
+    ];
+    for (command, output, child) in cases {
+        let mut launches = Launches::default();
+        launches.start("a", command, 1);
+        let output = output + "<shellId: 7 completed with exit code 0>";
+        let found = launches.complete("a", Some(&output));
+        assert_eq!(found.as_deref(), child, "{command}\n{output}");
+    }
+}
+
+#[test]
+fn right_expands_an_input_then_opens_its_details() {
+    use Key::*;
+    let dir = TempDir::new();
+    let path = linked_sessions(&dir);
+    let keys = [Right, Right, Left, Left, Char('q')];
+    let mut script = Script::new((30, 150), &keys);
+    script.browse(&path);
+    let frames = &script.frames;
+    assert!(frames[1].contains("└─ check") && frames[1].contains("Right details"));
+    assert!(frames[2].contains("Input 1: Implement"));
+    assert_eq!(frames[3], frames[1]);
+    assert_eq!(frames[4], frames[0]);
+}
+
+#[test]
+fn log_text_cannot_send_control_characters_to_the_terminal() {
+    let dir = TempDir::new();
+    let content = r#""content":"Hi\u001b[31m\u0007 there\nsecond\u009b2J""#;
+    let path = dir.session("log", &[event("user.message", 0, content)]);
+    let mut script = Script::new((20, 80), &[Key::Enter, Key::Char('b'), Key::Char('q')]);
+    script.browse(&path);
+    for frame in &script.frames {
+        assert!(!frame.contains(|c: char| c.is_control() && c != '\n'));
+    }
+    assert!(script.frames[1].contains("second"));
+}
+
+#[test]
+fn live_refresh_keeps_the_selected_input_when_the_order_changes() {
+    let dir = TempDir::new();
+    let path = dir.session(
+        "log",
+        &[
+            event(
+                "user.message",
+                0,
+                r#""content":"Alpha","interactionId":"a""#,
+            ),
+            event("assistant.turn_start", 1, r#""interactionId":"a""#),
+            usage(2, "m", 1),
+            usage(3, "m", 1),
+            event("assistant.turn_end", 4, ""),
+            event("user.message", 5, r#""content":"Beta","interactionId":"b""#),
+            event("assistant.turn_start", 6, r#""interactionId":"b""#),
+            usage(7, "m", 1),
+        ],
+    );
+    let keys = [Key::Char('r'), Key::Down, Key::Tick, Key::Char('q')];
+    let mut script = Script::new((12, 100), &keys);
+    script.growth = Some((path.clone(), usage(8, "m", 1) + &usage(9, "m", 1)));
+    script.browse(&path);
+    assert!(script.selected[2].starts_with("2   Beta"));
+    assert!(script.selected[3].starts_with("1   Beta"));
+}
+
+#[test]
+fn a_half_written_line_keeps_the_last_valid_snapshot() {
+    let dir = TempDir::new();
+    let path = dir.session("log", &[event("user.message", 0, r#""content":"Task""#)]);
+    let current = read_snapshot(&path).unwrap().signature;
+    append(&path, r#"{"type":"#);
+    let warning = refresh_snapshot(&path, current).err().unwrap();
+    assert!(warning.contains("last valid snapshot"));
+    append(&path, "\"other\",\"data\":{}}\n");
+    let snapshot = refresh_snapshot(&path, current).unwrap().unwrap();
+    assert_eq!(snapshot.inputs[0].text, "Task");
+}
+
+#[test]
+fn empty_and_invalid_logs_are_errors() {
+    let dir = TempDir::new();
+    for log in ["", "not json\n", "[1]\n"] {
+        assert!(read_snapshot(&dir.session("log", &[log.into()])).is_err());
+    }
+}
+
+#[test]
+fn picker_nests_a_child_and_finds_it_by_id() {
+    let dir = TempDir::new();
+    linked_sessions(&dir);
+    dir.session(
+        "other",
+        &[event("user.message", 0, r#""content":"Unrelated""#)],
+    );
+    let mut keys = vec![Key::Char('/')];
+    keys.extend(CHILD.to_uppercase().chars().map(Key::Char));
+    keys.extend([Key::Enter, Key::Enter]);
+    let mut script = Script::new((20, 120), &keys);
+    let picked = choose_session(
+        &mut Screen::new(&mut script).unwrap(),
+        &dir.0,
+        &mut SessionCache::default(),
+        None,
+        &mut PickerFilter::default(),
+    );
+    assert_eq!(
+        picked.unwrap(),
+        Some(dir.0.join(CHILD).join("events.jsonl"))
+    );
+    let (first, last) = (&script.frames[0], script.frames.last().unwrap());
+    assert!(first.contains("Implement") && first.contains("Unrelated"));
+    assert!(!first.contains("└─"));
+    assert!(last.contains("└─") && last.contains("Review it"));
+    assert!(!last.contains("Unrelated"));
+}
+
+#[test]
+fn picker_right_expands_a_parent_then_opens_it() {
+    let dir = TempDir::new();
+    let parent = linked_sessions(&dir);
+    let mut script = Script::new((20, 120), &[Key::Right, Key::Right]);
+    let picked = choose_session(
+        &mut Screen::new(&mut script).unwrap(),
+        &dir.0,
+        &mut SessionCache::default(),
+        Some("parent".into()),
+        &mut PickerFilter::default(),
+    );
+    assert_eq!(picked.unwrap(), Some(parent));
+    assert!(!script.frames[0].contains("└─"));
+    assert!(script.frames[1].contains("└─") && script.frames[1].contains("Right open"));
+}
+
+#[test]
+fn workspace_metadata_reads_quoted_and_plain_scalars() {
+    let dir = TempDir::new();
+    let path = dir.0.join("workspace.yaml");
+    for (value, expected) in [
+        ("'It''s fine' # note", "It's fine"),
+        (r#""Say \"hi\"""#, r#"Say "hi""#),
+        ("'''a'''", "'a'"),
+        ("''", ""),
+        ("Plain # comment", "Plain"),
+        ("C#sharp", "C#sharp"),
+    ] {
+        fs::write(&path, format!("name: {value}\ncwd: /work\n")).unwrap();
+        let (metadata, warning) = workspace_metadata(&path);
+        assert_eq!(metadata.name.as_deref(), Some(expected));
+        assert_eq!(metadata.cwd.as_deref(), Some("/work"));
+        assert_eq!(warning, "");
+    }
+    let long = "it''s ".repeat(50_000);
+    fs::write(&path, format!("name: '{long}'\n")).unwrap();
+    assert_eq!(workspace_metadata(&path).1, "");
+    for value in ["[a, b]", "'open", "'open''", "'a' b"] {
+        fs::write(&path, format!("name: {value}\n")).unwrap();
+        assert_ne!(workspace_metadata(&path).1, "", "{value}");
+    }
+}
+
+/// The keys that type some text.
+fn typed(text: &str) -> Vec<Key> {
+    text.chars().map(Key::Char).collect()
+}
+
+/// Run the picker over two sessions starting "qui" and one that does not.
+fn pick(keys: &[Key]) -> (Script, Option<PathBuf>, PickerFilter) {
+    let dir = TempDir::new();
+    for (id, title) in [("a", "Quick job"), ("b", "Quiet job"), ("c", "Other")] {
+        let content = format!(r#""content":"{title}""#);
+        dir.session(id, &[event("user.message", 0, &content)]);
+    }
+    let mut script = Script::new((20, 120), keys);
+    let mut search = PickerFilter::default();
+    let picked = choose_session(
+        &mut Screen::new(&mut script).unwrap(),
+        &dir.0,
+        &mut SessionCache::default(),
+        None,
+        &mut search,
+    );
+    (script, picked.unwrap(), search)
+}
+
+#[test]
+fn picker_filters_on_each_key_and_enter_keeps_the_filter() {
+    // In the list, `q` quits and `k` moves up.
+    let mut keys = typed("/quick");
+    keys.extend([Key::Backspace, Key::Backspace, Key::Down]);
+    keys.extend([Key::Enter, Key::Char('q')]);
+    let (script, picked, search) = pick(&keys);
+    assert_eq!((picked, search.query.as_str()), (None, "qui"));
+    let frames = &script.frames;
+    assert!(frames[1].contains("Search (Enter keeps") && frames[1].contains("Other"));
+    assert!(frames[2].contains("| 2/3 | search: q") && !frames[2].contains("Other"));
+    assert!(frames[6].contains("| 1/3 | search: quick") && !frames[6].contains("Quiet"));
+    assert!(frames[8].contains("| 2/3 | search: qui"));
+    assert_ne!(script.selected[8], script.selected[9]);
+    assert_eq!(script.selected[9], script.selected[10]);
+    assert!(!frames[10].contains("Search (Enter keeps"));
+}
+
+#[test]
+fn picker_search_edits_the_old_filter_and_escape_restores_it() {
+    let mut keys = typed("/qui");
+    keys.extend([Key::Enter, Key::Down]);
+    keys.extend(typed("/zz"));
+    keys.extend([Key::Esc, Key::Enter]);
+    let (script, picked, _) = pick(&keys);
+    assert!(picked.is_some());
+    let last = script.frames.len() - 1;
+    assert!(script.frames[last - 1].contains("| 0/3 | search: quizz"));
+    assert!(script.frames[last - 1].contains("No matching sessions."));
+    assert!(script.frames[last].contains("| 2/3 | search: qui "));
+    assert_ne!(script.selected[5], script.selected[6]);
+    assert_eq!(script.selected[6], script.selected[last]);
+}
+
+#[test]
+fn inputs_filter_on_each_key_and_escape_restores_the_selection() {
+    let dir = TempDir::new();
+    let input = |second, text| event("user.message", second, &format!(r#""content":"{text}""#));
+    let path = dir.session(
+        "log",
+        &[input(0, "Alpha"), input(1, "Quote"), input(2, "Quiet")],
+    );
+    let mut keys = vec![Key::Down];
+    keys.extend(typed("/qui"));
+    keys.extend([Key::Left, Key::Tick, Key::Esc]);
+    keys.extend(typed("/qu"));
+    keys.extend([Key::Down, Key::Enter, Key::Enter]);
+    keys.extend(typed("bq"));
+    let mut script = Script::new((14, 100), &keys);
+    script.growth = Some((path.clone(), input(3, "Quit")));
+    script.browse(&path);
+    let frames = &script.frames;
+    assert!(frames[3].contains("2/3 inputs") && frames[3].contains("1   Quote"));
+    assert!(frames[5].contains("1/3 inputs") && frames[5].contains("search: qui"));
+    assert_eq!(frames[5], frames[6]);
+    assert!(frames[7].contains("2/4 inputs") && frames[7].contains("Quit"));
+    assert!(frames[8].contains("4/4 inputs"));
+    assert!(script.selected[8].starts_with("2   Quote"));
+    assert!(script.selected[12].starts_with("2   Quiet"));
+    assert!(frames[14].contains("Input 2: Quiet"));
+}
+
+#[test]
+fn search_field_shows_the_end_of_a_long_entry() {
+    let mut script = Script::new((10, 25), &[]);
+    let mut screen = Screen::new(&mut script).unwrap();
+    SearchField::new(CHILD).draw(&mut screen);
+    screen.refresh().unwrap();
+    assert!(script.shown.contains(&CHILD[CHILD.len() - 10..]));
+}
+
+#[test]
+fn text_fits_by_cell_and_breaks_at_words_and_hyphens() {
+    assert_eq!(column("日本語", 5), "日本~");
+    assert_eq!(column("e\u{301}a", 3), "e\u{301}a ");
+    assert_eq!(
+        wrap_words("Models: gpt-6-luna", 9),
+        ["Models: g", "pt-6-luna"]
+    );
+    assert_eq!(
+        wrap_words("a well-known fact", 8),
+        ["a well-", "known", "fact"]
+    );
+    assert_eq!(shorten("one two three", 8), "one two…");
+}
