@@ -215,17 +215,34 @@ fn blank(chunk: &[char]) -> bool {
     chunk.iter().all(|c| c.is_whitespace())
 }
 
+fn cells(chars: &[char]) -> usize {
+    chars.iter().copied().map(char_width).sum()
+}
+
+/// How many leading characters fit in `room` cells, with their combining marks.
+fn fitting(chars: &[char], room: usize) -> usize {
+    let mut used = 0;
+    let over = chars.iter().position(|&c| {
+        used += char_width(c);
+        used > room
+    });
+    over.unwrap_or(chars.len())
+}
+
 fn next_line(chunks: &mut VecDeque<Vec<char>>, width: usize) -> Vec<Vec<char>> {
     let mut line: Vec<Vec<char>> = Vec::new();
     let mut used = 0;
-    while let Some(chunk) = chunks.pop_front_if(|chunk| used + chunk.len() <= width) {
-        used += chunk.len();
+    while let Some(chunk) = chunks.pop_front_if(|chunk| used + cells(chunk) <= width) {
+        used += cells(&chunk);
         line.push(chunk);
     }
-    if let Some(chunk) = chunks.front_mut().filter(|chunk| chunk.len() > width) {
-        let room = width - used;
-        let mut end = room;
-        if let Some(hyphen) = chunk[..room].iter().rposition(|&c| c == '-')
+    if let Some(chunk) = chunks.front_mut().filter(|chunk| cells(chunk) > width) {
+        let mut end = fitting(chunk, width - used);
+        if end == 0 && line.is_empty() {
+            // A wide character cannot fit in one cell, but must go somewhere.
+            end = fitting(chunk, char_width(chunk[0])).max(1);
+        }
+        if let Some(hyphen) = chunk[..end].iter().rposition(|&c| c == '-')
             && chunk[..hyphen].iter().any(|&c| c != '-')
         {
             end = hyphen + 1;
@@ -261,7 +278,8 @@ pub fn shorten(text: &str, width: usize) -> String {
     let mut chunks = wrap_chunks(&text.split_whitespace().collect::<Vec<_>>().join(" "));
     let mut line = next_line(&mut chunks, width);
     if !chunks.is_empty() {
-        let full = |line: &[Vec<char>]| line.iter().map(Vec::len).sum::<usize>() >= width;
+        let full =
+            |line: &[Vec<char>]| line.iter().map(|chunk| cells(chunk)).sum::<usize>() >= width;
         while line.last().is_some_and(|last| blank(last)) || !line.is_empty() && full(&line) {
             line.pop();
         }

@@ -222,6 +222,18 @@ fn attributes_metrics_and_final_answers_to_their_input() {
 }
 
 #[test]
+fn times_are_compared_by_instant_whatever_their_offset() {
+    let answer = event(
+        "assistant.message",
+        0,
+        r#""phase":"final_answer","interactionId":"i""#,
+    );
+    let input = event("user.message", 0, r#""content":"Go","interactionId":"i""#)
+        .replace("T00:00:00Z", "T01:00:00+01:00");
+    assert_eq!(session_elapsed(&parse(&[input, answer])[0]).label, "0.0s");
+}
+
+#[test]
 fn marks_an_interruption_until_a_final_answer_replaces_it() {
     let mut events = vec![
         event("user.message", 0, r#""content":"Work","interactionId":"a""#),
@@ -615,4 +627,8 @@ fn text_fits_by_cell_and_breaks_at_words_and_hyphens() {
         ["a well-", "known", "fact"]
     );
     assert_eq!(shorten("one two three", 8), "one two…");
+    assert_eq!(wrap_words("Skills: 日本語", 11), ["Skills:", "日本語"]);
+    assert_eq!(wrap_words("日本語日本", 5), ["日本", "語日", "本"]);
+    assert_eq!(wrap_words("日e\u{301}本", 1), ["日", "e\u{301}", "本"]);
+    assert_eq!(shorten("日本語 日本語 abc", 10), "日本語…");
 }

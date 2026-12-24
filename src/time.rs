@@ -1,15 +1,37 @@
 //! Timestamps with a UTC offset, to microsecond precision.
 
+use std::cmp::Ordering;
+
 use crate::pattern::re;
 
 const DAY: i64 = 86_400;
 
-/// Ordered by instant; the offset only affects formatting.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// Compared by instant; the offset only affects formatting.
+#[derive(Clone, Copy, Debug)]
 pub struct Stamp {
     micros: i64,
     offset: i64,
 }
+
+impl Ord for Stamp {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.micros.cmp(&other.micros)
+    }
+}
+
+impl PartialOrd for Stamp {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Stamp {
+    fn eq(&self, other: &Self) -> bool {
+        self.micros == other.micros
+    }
+}
+
+impl Eq for Stamp {}
 
 /// Days since 1970-01-01 in the proleptic Gregorian calendar.
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
