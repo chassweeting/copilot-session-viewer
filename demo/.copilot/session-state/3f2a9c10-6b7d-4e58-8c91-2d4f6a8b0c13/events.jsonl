@@ -1,0 +1,92 @@
+{"type": "session.start", "timestamp": "2026-03-02T09:00:00.000Z", "data": {"sessionId": "3f2a9c10-6b7d-4e58-8c91-2d4f6a8b0c13", "context": {"cwd": "/work/notes-app"}}}
+{"type": "user.message", "timestamp": "2026-03-02T09:00:40.000Z", "data": {"content": "Add dark mode to the settings page. Where do our colours live now?", "interactionId": "turn-1", "messageId": "message-1"}}
+{"type": "assistant.turn_start", "timestamp": "2026-03-02T09:00:40.400Z", "data": {"interactionId": "turn-1"}}
+{"type": "tool.execution_start", "timestamp": "2026-03-02T09:00:40.900Z", "data": {"interactionId": "turn-1", "toolCallId": "call-3", "toolName": "view", "arguments": {"path": "/work/notes-app/src/theme.css"}}}
+{"type": "tool.execution_complete", "timestamp": "2026-03-02T09:00:41.300Z", "data": {"interactionId": "turn-1", "toolCallId": "call-3", "success": true, "result": {"content": "1. (file contents)"}}}
+{"type": "tool.execution_start", "timestamp": "2026-03-02T09:00:41.800Z", "data": {"interactionId": "turn-1", "toolCallId": "call-5", "toolName": "view", "arguments": {"path": "/work/notes-app/src/settings.tsx"}}}
+{"type": "tool.execution_complete", "timestamp": "2026-03-02T09:00:42.200Z", "data": {"interactionId": "turn-1", "toolCallId": "call-5", "success": true, "result": {"content": "1. (file contents)"}}}
+{"type": "tool.execution_start", "timestamp": "2026-03-02T09:00:42.700Z", "data": {"interactionId": "turn-1", "toolCallId": "call-7", "toolName": "view", "arguments": {"path": "/work/notes-app/README.md"}}}
+{"type": "tool.execution_complete", "timestamp": "2026-03-02T09:00:43.100Z", "data": {"interactionId": "turn-1", "toolCallId": "call-7", "success": true, "result": {"content": "1. (file contents)"}}}
+{"type": "session.usage_record", "timestamp": "2026-03-02T09:00:49.100Z", "data": {"interactionId": "turn-1", "usage": {"model": "claude-opus-5.6", "inputTokens": 41250, "outputTokens": 612}}}
+{"type": "session.usage_record", "timestamp": "2026-03-02T09:00:58.100Z", "data": {"interactionId": "turn-1", "usage": {"model": "claude-opus-5.6", "inputTokens": 48900, "outputTokens": 840}}}
+{"type": "assistant.message", "timestamp": "2026-03-02T09:01:01.100Z", "data": {"interactionId": "turn-1", "phase": "final_answer", "content": "Colours are hard-coded in three files. I suggest moving them into CSS variables first."}}
+{"type": "assistant.turn_end", "timestamp": "2026-03-02T09:01:01.200Z", "data": {"interactionId": "turn-1"}}
+{"type": "user.message", "timestamp": "2026-03-02T09:01:41.200Z", "data": {"content": "Good idea. Should it follow the system setting by default?", "interactionId": "turn-2", "messageId": "message-2"}}
+{"type": "assistant.turn_start", "timestamp": "2026-03-02T09:01:41.600Z", "data": {"interactionId": "turn-2"}}
+{"type": "session.usage_record", "timestamp": "2026-03-02T09:01:49.600Z", "data": {"interactionId": "turn-2", "usage": {"model": "claude-opus-5.6", "inputTokens": 52300, "outputTokens": 388}}}
+{"type": "assistant.message", "timestamp": "2026-03-02T09:01:52.600Z", "data": {"interactionId": "turn-2", "phase": "final_answer", "content": "Yes: follow the system, and let people override it."}}
+{"type": "assistant.turn_end", "timestamp": "2026-03-02T09:01:52.700Z", "data": {"interactionId": "turn-2"}}
+{"type": "user.message", "timestamp": "2026-03-02T09:02:32.700Z", "data": {"content": "Please write a short plan with small steps", "interactionId": "turn-3", "messageId": "message-3"}}
+{"type": "assistant.turn_start", "timestamp": "2026-03-02T09:02:33.100Z", "data": {"interactionId": "turn-3"}}
+{"type": "skill.invoked", "timestamp": "2026-03-02T09:02:33.400Z", "data": {"interactionId": "turn-3", "name": "planning-and-task-breakdown"}}
+{"type": "tool.execution_start", "timestamp": "2026-03-02T09:02:33.900Z", "data": {"interactionId": "turn-3", "toolCallId": "call-21", "toolName": "view", "arguments": {"path": "/work/notes-app/src/app.tsx"}}}
+{"type": "tool.execution_complete", "timestamp": "2026-03-02T09:02:34.300Z", "data": {"interactionId": "turn-3", "toolCallId": "call-21", "success": true, "result": {"content": "1. (file contents)"}}}
+{"type": "tool.execution_start", "timestamp": "2026-03-02T09:02:34.800Z", "data": {"interactionId": "turn-3", "toolCallId": "call-23", "toolName": "view", "arguments": {"path": "/work/notes-app/tests/settings.test.tsx"}}}
+{"type": "tool.execution_complete", "timestamp": "2026-03-02T09:02:35.200Z", "data": {"interactionId": "turn-3", "toolCallId": "call-23", "success": true, "result": {"content": "1. (file contents)"}}}
+{"type": "session.usage_record", "timestamp": "2026-03-02T09:02:49.200Z", "data": {"interactionId": "turn-3", "usage": {"model": "claude-opus-5.6", "inputTokens": 58120, "outputTokens": 1420}}}
+{"type": "session.usage_record", "timestamp": "2026-03-02T09:03:00.200Z", "data": {"interactionId": "turn-3", "usage": {"model": "claude-opus-5.6", "inputTokens": 61700, "outputTokens": 930}}}
+{"type": "assistant.message", "timestamp": "2026-03-02T09:03:03.200Z", "data": {"interactionId": "turn-3", "phase": "final_answer", "content": "The plan has four steps, each with its own test."}}
+{"type": "assistant.turn_end", "timestamp": "2026-03-02T09:03:03.300Z", "data": {"interactionId": "turn-3"}}
+{"type": "user.message", "timestamp": "2026-03-02T09:03:43.300Z", "data": {"content": "Implement the plan, then get it reviewed", "interactionId": "turn-4", "messageId": "message-4"}}
+{"type": "assistant.turn_start", "timestamp": "2026-03-02T09:03:43.700Z", "data": {"interactionId": "turn-4"}}
+{"type": "skill.invoked", "timestamp": "2026-03-02T09:03:44.000Z", "data": {"interactionId": "turn-4", "name": "implement-and-verify"}}
+{"type": "tool.execution_start", "timestamp": "2026-03-02T09:03:44.500Z", "data": {"interactionId": "turn-4", "toolCallId": "call-32", "toolName": "view", "arguments": {"path": "/work/notes-app/src/theme.css"}}}
+{"type": "tool.execution_complete", "timestamp": "2026-03-02T09:03:44.900Z", "data": {"interactionId": "turn-4", "toolCallId": "call-32", "success": true, "result": {"content": "1. (file contents)"}}}
+{"type": "tool.execution_start", "timestamp": "2026-03-02T09:03:45.400Z", "data": {"interactionId": "turn-4", "toolCallId": "call-34", "toolName": "view", "arguments": {"path": "/work/notes-app/src/settings.tsx"}}}
+{"type": "tool.execution_complete", "timestamp": "2026-03-02T09:03:45.800Z", "data": {"interactionId": "turn-4", "toolCallId": "call-34", "success": true, "result": {"content": "1. (file contents)"}}}
+{"type": "tool.execution_start", "timestamp": "2026-03-02T09:03:46.300Z", "data": {"interactionId": "turn-4", "toolCallId": "call-36", "toolName": "view", "arguments": {"path": "/work/notes-app/src/app.tsx"}}}
+{"type": "tool.execution_complete", "timestamp": "2026-03-02T09:03:46.700Z", "data": {"interactionId": "turn-4", "toolCallId": "call-36", "success": true, "result": {"content": "1. (file contents)"}}}
+{"type": "tool.execution_start", "timestamp": "2026-03-02T09:03:47.200Z", "data": {"interactionId": "turn-4", "toolCallId": "call-38", "toolName": "edit", "arguments": {"path": "/work/notes-app/src/theme.css", "old_str": "before", "new_str": "after"}}}
+{"type": "tool.execution_complete", "timestamp": "2026-03-02T09:03:47.600Z", "data": {"interactionId": "turn-4", "toolCallId": "call-38", "success": true, "result": {"content": "File /work/notes-app/src/theme.css updated with changes."}}}
+{"type": "session.usage_record", "timestamp": "2026-03-02T09:04:04.600Z", "data": {"interactionId": "turn-4", "usage": {"model": "claude-opus-5.6", "inputTokens": 72000, "outputTokens": 1900}}}
+{"type": "tool.execution_start", "timestamp": "2026-03-02T09:04:05.100Z", "data": {"interactionId": "turn-4", "toolCallId": "call-41", "toolName": "edit", "arguments": {"path": "/work/notes-app/src/settings.tsx", "old_str": "before", "new_str": "after"}}}
+{"type": "tool.execution_complete", "timestamp": "2026-03-02T09:04:05.500Z", "data": {"interactionId": "turn-4", "toolCallId": "call-41", "success": true, "result": {"content": "File /work/notes-app/src/settings.tsx updated with changes."}}}
+{"type": "session.usage_record", "timestamp": "2026-03-02T09:04:22.500Z", "data": {"interactionId": "turn-4", "usage": {"model": "claude-opus-5.6", "inputTokens": 78350, "outputTokens": 1690}}}
+{"type": "tool.execution_start", "timestamp": "2026-03-02T09:04:23.000Z", "data": {"interactionId": "turn-4", "toolCallId": "call-44", "toolName": "edit", "arguments": {"path": "/work/notes-app/src/app.tsx", "old_str": "before", "new_str": "after"}}}
+{"type": "tool.execution_complete", "timestamp": "2026-03-02T09:04:23.400Z", "data": {"interactionId": "turn-4", "toolCallId": "call-44", "success": true, "result": {"content": "File /work/notes-app/src/app.tsx updated with changes."}}}
+{"type": "session.usage_record", "timestamp": "2026-03-02T09:04:40.400Z", "data": {"interactionId": "turn-4", "usage": {"model": "claude-opus-5.6", "inputTokens": 84700, "outputTokens": 1480}}}
+{"type": "tool.execution_start", "timestamp": "2026-03-02T09:04:40.900Z", "data": {"interactionId": "turn-4", "toolCallId": "call-47", "toolName": "edit", "arguments": {"path": "/work/notes-app/tests/settings.test.tsx", "old_str": "before", "new_str": "after"}}}
+{"type": "tool.execution_complete", "timestamp": "2026-03-02T09:04:41.300Z", "data": {"interactionId": "turn-4", "toolCallId": "call-47", "success": true, "result": {"content": "File /work/notes-app/tests/settings.test.tsx updated with changes."}}}
+{"type": "session.usage_record", "timestamp": "2026-03-02T09:04:58.300Z", "data": {"interactionId": "turn-4", "usage": {"model": "claude-opus-5.6", "inputTokens": 91050, "outputTokens": 1270}}}
+{"type": "tool.execution_start", "timestamp": "2026-03-02T09:04:58.800Z", "data": {"interactionId": "turn-4", "toolCallId": "call-50", "toolName": "bash", "arguments": {"command": "npm test -- settings", "description": "Run the settings tests"}}}
+{"type": "tool.execution_complete", "timestamp": "2026-03-02T09:05:05.000Z", "data": {"interactionId": "turn-4", "toolCallId": "call-50", "success": true, "result": {"content": "12 passed\n<shellId: 50 completed with exit code 0>"}}}
+{"type": "tool.execution_start", "timestamp": "2026-03-02T09:05:05.500Z", "data": {"interactionId": "turn-4", "toolCallId": "call-52", "toolName": "bash", "arguments": {"command": "copilot --name theme-review -p 'Review the dark mode change'", "description": "Run theme-review"}}}
+{"type": "tool.execution_complete", "timestamp": "2026-03-02T09:06:41.500Z", "data": {"interactionId": "turn-4", "toolCallId": "call-52", "success": true, "result": {"content": "Review finished.\nResume     copilot --resume=7b1e4d52-3c8f-4a6b-9d21-5e0f8a7c6b34\n<shellId: 52 completed with exit code 0>"}}}
+{"type": "session.usage_record", "timestamp": "2026-03-02T09:06:53.500Z", "data": {"interactionId": "turn-4", "usage": {"model": "claude-opus-5.6", "inputTokens": 104600, "outputTokens": 1310}}}
+{"type": "tool.execution_start", "timestamp": "2026-03-02T09:06:54.000Z", "data": {"interactionId": "turn-4", "toolCallId": "call-55", "toolName": "edit", "arguments": {"path": "/work/notes-app/src/theme.css", "old_str": "before", "new_str": "after"}}}
+{"type": "tool.execution_complete", "timestamp": "2026-03-02T09:06:54.400Z", "data": {"interactionId": "turn-4", "toolCallId": "call-55", "success": true, "result": {"content": "File /work/notes-app/src/theme.css updated with changes."}}}
+{"type": "tool.execution_start", "timestamp": "2026-03-02T09:06:54.900Z", "data": {"interactionId": "turn-4", "toolCallId": "call-57", "toolName": "bash", "arguments": {"command": "copilot --name theme-final-review -p 'Check the contrast fix'", "description": "Run theme-final-review"}}}
+{"type": "tool.execution_complete", "timestamp": "2026-03-02T09:07:52.900Z", "data": {"interactionId": "turn-4", "toolCallId": "call-57", "success": true, "result": {"content": "Review finished.\nResume     copilot --resume=c40d9e87-1f2a-4b3c-8e5d-6a7b8c9d0e1f\n<shellId: 57 completed with exit code 0>"}}}
+{"type": "session.usage_record", "timestamp": "2026-03-02T09:08:01.900Z", "data": {"interactionId": "turn-4", "usage": {"model": "claude-opus-5.6", "inputTokens": 118240, "outputTokens": 720}}}
+{"type": "assistant.message", "timestamp": "2026-03-02T09:08:04.900Z", "data": {"interactionId": "turn-4", "phase": "final_answer", "content": "Dark mode is in, reviewed, and all 12 tests pass."}}
+{"type": "assistant.turn_end", "timestamp": "2026-03-02T09:08:05.000Z", "data": {"interactionId": "turn-4"}}
+{"type": "user.message", "timestamp": "2026-03-02T09:08:45.000Z", "data": {"content": "The toggle flickers when the page loads", "interactionId": "turn-5", "messageId": "message-5"}}
+{"type": "assistant.turn_start", "timestamp": "2026-03-02T09:08:45.400Z", "data": {"interactionId": "turn-5"}}
+{"type": "tool.execution_start", "timestamp": "2026-03-02T09:08:45.900Z", "data": {"interactionId": "turn-5", "toolCallId": "call-64", "toolName": "view", "arguments": {"path": "/work/notes-app/src/app.tsx"}}}
+{"type": "tool.execution_complete", "timestamp": "2026-03-02T09:08:46.300Z", "data": {"interactionId": "turn-5", "toolCallId": "call-64", "success": true, "result": {"content": "1. (file contents)"}}}
+{"type": "tool.execution_start", "timestamp": "2026-03-02T09:08:46.800Z", "data": {"interactionId": "turn-5", "toolCallId": "call-66", "toolName": "view", "arguments": {"path": "/work/notes-app/index.html"}}}
+{"type": "tool.execution_complete", "timestamp": "2026-03-02T09:08:47.200Z", "data": {"interactionId": "turn-5", "toolCallId": "call-66", "success": true, "result": {"content": "1. (file contents)"}}}
+{"type": "tool.execution_start", "timestamp": "2026-03-02T09:08:47.700Z", "data": {"interactionId": "turn-5", "toolCallId": "call-68", "toolName": "edit", "arguments": {"path": "/work/notes-app/index.html", "old_str": "before", "new_str": "after"}}}
+{"type": "tool.execution_complete", "timestamp": "2026-03-02T09:08:48.100Z", "data": {"interactionId": "turn-5", "toolCallId": "call-68", "success": true, "result": {"content": "File /work/notes-app/index.html updated with changes."}}}
+{"type": "tool.execution_start", "timestamp": "2026-03-02T09:08:48.600Z", "data": {"interactionId": "turn-5", "toolCallId": "call-70", "toolName": "bash", "arguments": {"command": "npm test", "description": "Run all tests"}}}
+{"type": "tool.execution_complete", "timestamp": "2026-03-02T09:09:00.000Z", "data": {"interactionId": "turn-5", "toolCallId": "call-70", "success": true, "result": {"content": "48 passed\n<shellId: 70 completed with exit code 0>"}}}
+{"type": "session.usage_record", "timestamp": "2026-03-02T09:09:13.000Z", "data": {"interactionId": "turn-5", "usage": {"model": "claude-opus-5.6", "inputTokens": 121900, "outputTokens": 1050}}}
+{"type": "session.usage_record", "timestamp": "2026-03-02T09:09:20.000Z", "data": {"interactionId": "turn-5", "usage": {"model": "claude-opus-5.6", "inputTokens": 126480, "outputTokens": 460}}}
+{"type": "assistant.message", "timestamp": "2026-03-02T09:09:23.000Z", "data": {"interactionId": "turn-5", "phase": "final_answer", "content": "Fixed: the theme is now set before the first paint."}}
+{"type": "assistant.turn_end", "timestamp": "2026-03-02T09:09:23.100Z", "data": {"interactionId": "turn-5"}}
+{"type": "user.message", "timestamp": "2026-03-02T09:10:03.100Z", "data": {"content": "Try a purple accent colour", "interactionId": "turn-6", "messageId": "message-6"}}
+{"type": "assistant.turn_start", "timestamp": "2026-03-02T09:10:03.500Z", "data": {"interactionId": "turn-6"}}
+{"type": "tool.execution_start", "timestamp": "2026-03-02T09:10:04.000Z", "data": {"interactionId": "turn-6", "toolCallId": "call-78", "toolName": "edit", "arguments": {"path": "/work/notes-app/src/theme.css", "old_str": "before", "new_str": "after"}}}
+{"type": "tool.execution_complete", "timestamp": "2026-03-02T09:10:04.400Z", "data": {"interactionId": "turn-6", "toolCallId": "call-78", "success": true, "result": {"content": "File /work/notes-app/src/theme.css updated with changes."}}}
+{"type": "session.usage_record", "timestamp": "2026-03-02T09:10:12.400Z", "data": {"interactionId": "turn-6", "usage": {"model": "claude-sonnet-5.6", "inputTokens": 63400, "outputTokens": 350}}}
+{"type": "abort", "timestamp": "2026-03-02T09:10:16.600Z", "data": {"interactionId": "turn-6"}}
+{"type": "user.message", "timestamp": "2026-03-02T09:10:22.600Z", "data": {"content": "Actually, keep the blue. Please update the changelog", "interactionId": "turn-7", "messageId": "message-7"}}
+{"type": "assistant.turn_start", "timestamp": "2026-03-02T09:10:23.000Z", "data": {"interactionId": "turn-7"}}
+{"type": "tool.execution_start", "timestamp": "2026-03-02T09:10:23.500Z", "data": {"interactionId": "turn-7", "toolCallId": "call-84", "toolName": "edit", "arguments": {"path": "/work/notes-app/src/theme.css", "old_str": "before", "new_str": "after"}}}
+{"type": "tool.execution_complete", "timestamp": "2026-03-02T09:10:23.900Z", "data": {"interactionId": "turn-7", "toolCallId": "call-84", "success": true, "result": {"content": "File /work/notes-app/src/theme.css updated with changes."}}}
+{"type": "tool.execution_start", "timestamp": "2026-03-02T09:10:24.400Z", "data": {"interactionId": "turn-7", "toolCallId": "call-86", "toolName": "edit", "arguments": {"path": "/work/notes-app/CHANGELOG.md", "old_str": "before", "new_str": "after"}}}
+{"type": "tool.execution_complete", "timestamp": "2026-03-02T09:10:24.800Z", "data": {"interactionId": "turn-7", "toolCallId": "call-86", "success": true, "result": {"content": "File /work/notes-app/CHANGELOG.md updated with changes."}}}
+{"type": "session.usage_record", "timestamp": "2026-03-02T09:10:31.800Z", "data": {"interactionId": "turn-7", "usage": {"model": "claude-sonnet-5.6", "inputTokens": 65150, "outputTokens": 410}}}
+{"type": "assistant.message", "timestamp": "2026-03-02T09:10:34.800Z", "data": {"interactionId": "turn-7", "phase": "final_answer", "content": "Blue is back and the changelog is updated."}}
+{"type": "assistant.turn_end", "timestamp": "2026-03-02T09:10:34.900Z", "data": {"interactionId": "turn-7"}}
+{"type": "session.shutdown", "timestamp": "2026-03-02T09:10:35.900Z", "data": {}}
