@@ -7,30 +7,38 @@ and warnings. It is read-only. It never runs logged commands, changes logs or se
 
 ![Inputs in one session, with child reviews, a warning, token counts and elapsed times](docs/images/session.png)
 
-It uses only the Rust standard library, so building needs no crate downloads. It runs on macOS and 64-bit Linux
-(only macOS has been tested) and needs Rust 1.93 or later.
+It runs on macOS and 64-bit Linux; only macOS has been tested.
 
-## Build and run
+## Install and run
+
+```sh
+brew install chassweeting/tap/copilot-session-viewer
+
+# Choose from the sessions in ~/.copilot/session-state
+copilot-sessions
+
+# Open one session directory or log
+copilot-sessions /path/to/session-directory
+copilot-sessions /path/to/events.jsonl
+```
+
+### Build from source
+
+This needs Rust 1.93 or later. It uses only the Rust standard library, so there are no crates to download.
 
 ```sh
 cargo build --release
-
-# Choose from the sessions in ~/.copilot/session-state
-./target/release/session-tui
-
-# Open one session directory or log
-./target/release/session-tui /path/to/session-directory
-./target/release/session-tui /path/to/events.jsonl
+./target/release/copilot-sessions
 ```
 
-To install it on your `PATH`, run `cargo install --path .`.
+To install that build on your `PATH`, run `cargo install --path .`.
 
 ### Try the demo
 
-The screenshots use the made-up sessions in `demo/`. To browse them instead of your own:
+The screenshots use the made-up sessions in `demo/`. To browse them instead of your own, run this from a clone of the repo:
 
 ```sh
-HOME="$PWD/demo" ./target/release/session-tui
+HOME="$PWD/demo" copilot-sessions
 ```
 
 `Last updated` shows when you cloned the repo, because it comes from the files' modification times.
