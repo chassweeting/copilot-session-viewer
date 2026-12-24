@@ -279,11 +279,14 @@ pub fn browse(
     let mut search: Option<Search> = None;
     let mut refresh_warning = String::new();
     let mut key = Key::Tick;
+    let mut refreshed = screen.now();
     // Whether to look for the anchor because its row may have moved.
     let mut moved = false;
     loop {
-        // Reading a large live log takes time, so wait for a pause in typing.
-        if search.is_none() || key == Key::Tick {
+        // Reading a large live log takes time, so limit how often keys can cause
+        // it, and wait for a pause in typing.
+        let due = screen.now().duration_since(refreshed) >= REFRESH;
+        if due && (search.is_none() || key == Key::Tick) {
             refresh_warning.clear();
             match refresh_snapshot(path, browser.snapshot.signature) {
                 Ok(Some(snapshot)) => {
@@ -293,6 +296,7 @@ pub fn browse(
                 Ok(None) => {}
                 Err(warning) => refresh_warning = warning,
             }
+            refreshed = screen.now();
         }
         let rows = browser.rows();
         if std::mem::take(&mut moved)
@@ -339,7 +343,12 @@ pub fn browse(
             search.field.draw(screen);
         }
         screen.refresh()?;
-        key = screen.read_key(Some(REFRESH))?;
+        let timeout = if search.is_some() {
+            REFRESH
+        } else {
+            REFRESH.saturating_sub(screen.now().duration_since(refreshed))
+        };
+        key = screen.read_key(Some(timeout))?;
         if let Some(typing) = &mut search {
             match (typing.field.handle(key), key) {
                 (Edit::Changed, _) => {

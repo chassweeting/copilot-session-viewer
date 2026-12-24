@@ -1,7 +1,7 @@
 //! A small cell buffer with curses-like drawing, independent of the terminal.
 
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::text::{char_width, safe_display};
 
@@ -54,6 +54,9 @@ pub trait Terminal {
     fn size(&mut self) -> io::Result<(usize, usize)>;
     fn draw(&mut self, rows: &[Vec<Cell>]) -> io::Result<()>;
     fn read_key(&mut self, timeout: Option<Duration>) -> io::Result<Key>;
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
 }
 
 pub struct Screen<'t> {
@@ -154,5 +157,9 @@ impl<'t> Screen<'t> {
 
     pub fn read_key(&mut self, timeout: Option<Duration>) -> io::Result<Key> {
         self.terminal.read_key(timeout)
+    }
+
+    pub fn now(&self) -> Instant {
+        self.terminal.now()
     }
 }

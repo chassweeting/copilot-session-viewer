@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::browse::browse;
 use crate::picker::{PickerFilter, SessionCache, choose_session, workspace_metadata};
@@ -84,8 +84,10 @@ struct Script {
     /// The highlighted text in each frame.
     selected: Vec<String>,
     highlight: String,
-    /// Appended to a log just before the first `Key::Tick`.
-    growth: Option<(PathBuf, String)>,
+    /// Appended to a log just before this key is first pressed.
+    growth: Option<(Key, PathBuf, String)>,
+    /// Only waiting for a `Key::Tick` takes time.
+    now: Instant,
 }
 
 impl Script {
@@ -98,6 +100,7 @@ impl Script {
             selected: Vec::new(),
             highlight: String::new(),
             growth: None,
+            now: Instant::now(),
         }
     }
 
@@ -125,7 +128,11 @@ impl Terminal for Script {
         Ok(())
     }
 
-    fn read_key(&mut self, _: Option<Duration>) -> io::Result<Key> {
+    fn now(&self) -> Instant {
+        self.now
+    }
+
+    fn read_key(&mut self, timeout: Option<Duration>) -> io::Result<Key> {
         if self.shown.contains("Linking sessions") {
             std::thread::sleep(Duration::from_millis(1));
             return Ok(Key::Tick);
@@ -133,9 +140,10 @@ impl Terminal for Script {
         self.frames.push(self.shown.clone());
         self.selected.push(self.highlight.clone());
         let key = self.keys.pop_front().expect("script ran out of keys");
-        if key == Key::Tick
-            && let Some((path, text)) = self.growth.take()
-        {
+        if key == Key::Tick {
+            self.now += timeout.unwrap_or_default();
+        }
+        if let Some((_, path, text)) = self.growth.take_if(|(when, ..)| *when == key) {
             append(&path, &text);
         }
         Ok(key)
@@ -312,6 +320,25 @@ fn commands_after_the_prompt_need_exactly_one_child_id() {
 }
 
 #[test]
+fn only_verified_launches_are_shown_as_children() {
+    let children = |command: &str, output: &str| {
+        let args = format!(r#""command":"copilot --session-id {CHILD} -p review{command}""#);
+        let result =
+            format!(r#""result":{{"content":"{output}<shellId: 7 completed with exit code 0>"}}"#);
+        let inputs = parse(&[
+            event("user.message", 0, r#""content":"Implement""#),
+            event("assistant.turn_start", 1, ""),
+            call("a", 2, "bash", &args, &result),
+        ]);
+        inputs[0].children.len()
+    };
+    let resume = format!(r"Resume  copilot --resume={CHILD}\n");
+    assert_eq!(children("; true", ""), 0);
+    assert_eq!(children("; true", &resume), 1);
+    assert_eq!(children("", ""), 1);
+}
+
+#[test]
 fn right_expands_an_input_then_opens_its_details() {
     use Key::*;
     let dir = TempDir::new();
@@ -361,10 +388,28 @@ fn live_refresh_keeps_the_selected_input_when_the_order_changes() {
     );
     let keys = [Key::Char('r'), Key::Down, Key::Tick, Key::Char('q')];
     let mut script = Script::new((12, 100), &keys);
-    script.growth = Some((path.clone(), usage(8, "m", 1) + &usage(9, "m", 1)));
+    script.growth = Some((
+        Key::Tick,
+        path.clone(),
+        usage(8, "m", 1) + &usage(9, "m", 1),
+    ));
     script.browse(&path);
     assert!(script.selected[2].starts_with("2   Beta"));
     assert!(script.selected[3].starts_with("1   Beta"));
+}
+
+#[test]
+fn moving_between_inputs_does_not_reread_a_changed_log() {
+    let dir = TempDir::new();
+    let input = |second, text| event("user.message", second, &format!(r#""content":"{text}""#));
+    let path = dir.session("log", &[input(0, "Alpha"), input(1, "Beta")]);
+    let keys = [Key::Down, Key::Up, Key::Tick, Key::Char('q')];
+    let mut script = Script::new((12, 100), &keys);
+    script.growth = Some((Key::Down, path.clone(), input(2, "Gamma")));
+    script.browse(&path);
+    let frames = &script.frames;
+    assert!(frames[1].contains("2/2 inputs") && frames[2].contains("2/2 inputs"));
+    assert!(frames[3].contains("3/3 inputs"));
 }
 
 #[test]
@@ -535,7 +580,7 @@ fn inputs_filter_on_each_key_and_escape_restores_the_selection() {
     keys.extend([Key::Down, Key::Enter, Key::Enter]);
     keys.extend(typed("bq"));
     let mut script = Script::new((14, 100), &keys);
-    script.growth = Some((path.clone(), input(3, "Quit")));
+    script.growth = Some((Key::Tick, path.clone(), input(3, "Quit")));
     script.browse(&path);
     let frames = &script.frames;
     assert!(frames[3].contains("2/3 inputs") && frames[3].contains("1   Quote"));

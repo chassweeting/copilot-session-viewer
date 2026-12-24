@@ -58,7 +58,8 @@ pub struct Launch {
     pub line: usize,
     pub name: String,
     pub session: String,
-    pub exited: bool,
+    /// The completed launch confirmed `session` as its child, not just requested it.
+    pub verified: bool,
     /// More shell follows the prompt, so the exit code may not be the child's.
     pub chained: bool,
 }
@@ -111,7 +112,7 @@ pub fn reviewer_launch(command: &str, line: usize) -> Option<Launch> {
             line,
             name: safe_text(name.unwrap_or_default()),
             session: if valid { session.into() } else { String::new() },
-            exited: false,
+            verified: false,
             chained: after.iter().any(operator),
         });
     }
@@ -166,7 +167,6 @@ impl Launches {
         }
         self.shells.remove(&shell[1]);
         let launch = &mut self.all[index];
-        launch.exited = true;
         let resume = re!(&format!(
             r"(?m)^Resume\s+copilot --resume=({SESSION_ID})(?:\s|$)"
         ));
@@ -176,13 +176,14 @@ impl Launches {
             .collect();
         if ids.len() == 1 && (launch.session.is_empty() || ids.contains(&launch.session)) {
             launch.session = ids.into_iter().next()?;
-            return Some(launch.session.clone());
+            launch.verified = true;
+        } else {
+            launch.verified = ids.is_empty()
+                && !launch.chained
+                && footer.ends_with(" completed with exit code 0>")
+                && !launch.session.is_empty();
         }
-        let verified = ids.is_empty()
-            && !launch.chained
-            && footer.ends_with(" completed with exit code 0>")
-            && !launch.session.is_empty();
-        verified.then(|| launch.session.clone())
+        launch.verified.then(|| launch.session.clone())
     }
 }
 

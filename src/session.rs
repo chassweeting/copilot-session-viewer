@@ -438,7 +438,7 @@ impl Reader {
             ));
         }
         for (launch, owner) in self.launches.all.into_iter().zip(self.launch_owners) {
-            if !launch.session.is_empty() {
+            if launch.verified {
                 self.inputs[owner].children.push(launch);
             }
         }
