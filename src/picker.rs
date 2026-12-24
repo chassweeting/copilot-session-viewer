@@ -648,12 +648,12 @@ impl Columns {
     }
 }
 
-/// The session one row above or below, stopping at the ends.
-fn neighbour(rows: &[TreeRow], selected: usize, below: bool) -> Option<String> {
+/// The session `count` rows above or below, stopping at the ends.
+fn neighbour(rows: &[TreeRow], selected: usize, count: usize, below: bool) -> Option<String> {
     let index = if below {
-        (selected + 1).min(rows.len().saturating_sub(1))
+        (selected + count).min(rows.len().saturating_sub(1))
     } else {
-        selected.saturating_sub(1)
+        selected.saturating_sub(count)
     };
     rows.get(index).map(|row| row.session.id.clone())
 }
@@ -761,7 +761,7 @@ pub fn choose_session(
                     typing = None;
                 }
                 (Edit::Unused, Key::Up | Key::Down) => {
-                    selected_id = neighbour(rows, selected, key == Key::Down);
+                    selected_id = neighbour(rows, selected, 1, key == Key::Down);
                 }
                 (Edit::Unused, _) => {}
             }
@@ -774,8 +774,11 @@ pub fn choose_session(
                 typing = Some((field, search.clone(), selected_id.clone()));
             }
             (_, None) => {}
-            (Key::Up | Key::Char('k'), _) => selected_id = neighbour(rows, selected, false),
-            (Key::Down | Key::Char('j'), _) => selected_id = neighbour(rows, selected, true),
+            (Key::Up | Key::Char('k'), _) => selected_id = neighbour(rows, selected, 1, false),
+            (Key::Down | Key::Char('j'), _) => selected_id = neighbour(rows, selected, 1, true),
+            (Key::PageUp | Key::PageDown, _) => {
+                selected_id = neighbour(rows, selected, visible, key == Key::PageDown);
+            }
             (Key::Right, Some(row)) if row.expandable && !row.open => {
                 let id = &row.session.id;
                 if search.query.is_empty() {

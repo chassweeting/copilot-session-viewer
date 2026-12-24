@@ -562,6 +562,43 @@ fn picker_filters_on_each_key_and_enter_keeps_the_filter() {
 }
 
 #[test]
+fn picker_moves_by_a_page_and_stops_at_the_ends() {
+    use Key::*;
+    let dir = TempDir::new();
+    for n in 0..8 {
+        let content = format!(r#""content":"Job {n}""#);
+        dir.session(&n.to_string(), &[event("user.message", 0, &content)]);
+    }
+    let mut keys = vec![Down; 7];
+    keys.extend([
+        PageUp,
+        PageUp,
+        PageUp,
+        PageDown,
+        PageDown,
+        PageDown,
+        Char('q'),
+    ]);
+    // Eight lines leave room for three sessions.
+    let mut script = Script::new((8, 120), &keys);
+    choose_session(
+        &mut Screen::new(&mut script).unwrap(),
+        &dir.0,
+        &mut SessionCache::default(),
+        None,
+        &mut PickerFilter::default(),
+    )
+    .unwrap();
+    let job = |row: &String| row[row.find("Job").unwrap()..].trim_end().to_string();
+    let jobs: Vec<String> = script.selected.iter().map(job).collect();
+    let moved: Vec<_> = jobs[8..]
+        .iter()
+        .map(|job| jobs[..8].iter().position(|other| other == job).unwrap())
+        .collect();
+    assert_eq!(moved, [4, 1, 0, 3, 6, 7]);
+}
+
+#[test]
 fn picker_search_edits_the_old_filter_and_escape_restores_it() {
     let mut keys = typed("/qui");
     keys.extend([Key::Enter, Key::Down]);
