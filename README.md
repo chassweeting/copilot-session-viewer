@@ -3,6 +3,10 @@
 Browse your local GitHub Copilot CLI sessions in the terminal: inputs, child sessions, tool calls, tokens, elapsed time
 and warnings. It is read-only. It never runs logged commands, changes logs or sends data anywhere. Logs can contain sensitive text.
 
+![Session list with an expanded parent and its two child sessions](docs/images/session-list.png)
+
+![Inputs in one session, with child reviews, a warning, token counts and elapsed times](docs/images/session.png)
+
 It uses only the Rust standard library, so building needs no crate downloads. It runs on macOS and 64-bit Linux
 (only macOS has been tested) and needs Rust 1.93 or later.
 
@@ -20,6 +24,16 @@ cargo build --release
 ```
 
 To install it on your `PATH`, run `cargo install --path .`.
+
+### Try the demo
+
+The screenshots use the made-up sessions in `demo/`. To browse them instead of your own:
+
+```sh
+HOME="$PWD/demo" ./target/release/session-tui
+```
+
+`Last updated` shows when you cloned the repo, because it comes from the files' modification times.
 
 ## Controls
 

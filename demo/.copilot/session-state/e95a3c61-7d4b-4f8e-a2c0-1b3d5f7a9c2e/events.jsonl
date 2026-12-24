@@ -1,0 +1,11 @@
+{"type": "session.start", "timestamp": "2026-03-01T14:03:00.000Z", "data": {"sessionId": "e95a3c61-7d4b-4f8e-a2c0-1b3d5f7a9c2e", "context": {"cwd": "/work/budget-tracker"}}}
+{"type": "user.message", "timestamp": "2026-03-01T14:03:01.000Z", "data": {"content": "Review the batching change", "interactionId": "turn-1", "messageId": "message-1"}}
+{"type": "assistant.turn_start", "timestamp": "2026-03-01T14:03:01.400Z", "data": {"interactionId": "turn-1"}}
+{"type": "tool.execution_start", "timestamp": "2026-03-01T14:03:01.900Z", "data": {"interactionId": "turn-1", "toolCallId": "call-3", "toolName": "view", "arguments": {"path": "/work/budget-tracker/importer/store.py"}}}
+{"type": "tool.execution_complete", "timestamp": "2026-03-01T14:03:02.300Z", "data": {"interactionId": "turn-1", "toolCallId": "call-3", "success": true, "result": {"content": "1. (file contents)"}}}
+{"type": "tool.execution_start", "timestamp": "2026-03-01T14:03:02.800Z", "data": {"interactionId": "turn-1", "toolCallId": "call-5", "toolName": "view", "arguments": {"path": "/work/budget-tracker/tests/test_store.py"}}}
+{"type": "tool.execution_complete", "timestamp": "2026-03-01T14:03:03.200Z", "data": {"interactionId": "turn-1", "toolCallId": "call-5", "success": true, "result": {"content": "1. (file contents)"}}}
+{"type": "session.usage_record", "timestamp": "2026-03-01T14:03:43.200Z", "data": {"interactionId": "turn-1", "usage": {"model": "claude-sonnet-5.6", "inputTokens": 27600, "outputTokens": 690}}}
+{"type": "assistant.message", "timestamp": "2026-03-01T14:04:03.200Z", "data": {"interactionId": "turn-1", "phase": "final_answer", "content": "**No blockers.** A failed batch rolls back cleanly."}}
+{"type": "assistant.turn_end", "timestamp": "2026-03-01T14:04:03.300Z", "data": {"interactionId": "turn-1"}}
+{"type": "session.shutdown", "timestamp": "2026-03-01T14:04:04.300Z", "data": {}}
