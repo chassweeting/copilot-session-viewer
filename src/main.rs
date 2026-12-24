@@ -30,7 +30,7 @@ use screen::{Key, Screen};
 use session::read_snapshot;
 use tty::Tty;
 
-const USAGE: &str = "usage: session-tui [-h] [session]";
+const USAGE: &str = "usage: copilot-sessions [-h] [session]";
 const HELP: &str = "
 Explore a Copilot CLI session locally without executing its contents.
 
@@ -99,25 +99,25 @@ fn main() -> ExitCode {
             }
             Some("--") if options => options = false,
             Some(flag) if options && flag.len() > 1 && flag.starts_with('-') => {
-                eprintln!("{USAGE}\nsession-tui: error: unrecognized arguments: {flag}");
+                eprintln!("{USAGE}\ncopilot-sessions: error: unrecognized arguments: {flag}");
                 return ExitCode::from(2);
             }
             _ => paths.push(PathBuf::from(arg)),
         }
     }
     if paths.len() > 1 {
-        eprintln!("{USAGE}\nsession-tui: error: expected at most one session");
+        eprintln!("{USAGE}\ncopilot-sessions: error: expected at most one session");
         return ExitCode::from(2);
     }
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        eprintln!("session-tui: an interactive terminal is required");
+        eprintln!("copilot-sessions: an interactive terminal is required");
         return ExitCode::FAILURE;
     }
     match run(paths.first().map(PathBuf::as_path)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) if err.kind() == io::ErrorKind::Interrupted => ExitCode::from(130),
         Err(err) => {
-            eprintln!("session-tui: {err}");
+            eprintln!("copilot-sessions: {err}");
             ExitCode::FAILURE
         }
     }

@@ -11,7 +11,7 @@ use std::time::Duration;
     target_os = "macos",
     all(target_os = "linux", target_pointer_width = "64")
 )))]
-compile_error!("session-tui supports macOS and 64-bit Linux");
+compile_error!("copilot-sessions supports macOS and 64-bit Linux");
 
 #[cfg(target_os = "macos")]
 mod platform {
