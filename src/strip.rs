@@ -10,10 +10,10 @@ const LANES: [(&str, Attr); 5] = [
     ("Thinking", MAGENTA),
     ("Message", CYAN),
     ("Tool call", YELLOW),
-    ("Result", GREEN),
+    ("Tool result", GREEN),
 ];
 const TOOL_CALL: usize = 3;
-const LABEL: usize = 11;
+const LABEL: usize = 13;
 
 /// A line, with the column, length and style of each coloured part.
 pub type Line = (String, Vec<(usize, usize, Attr)>);

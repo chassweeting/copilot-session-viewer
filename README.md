@@ -123,7 +123,7 @@ commands and results are cut to their first and last ten lines, and very long li
 The coloured strip shows the order of the work: your input, then the model's thinking and messages, its tool calls and
 their results. It stays at the top as you scroll if the terminal has at least 30 rows, and highlights the number of the
 selected request. Wider blocks mean more tokens, not more time, so a long wait takes no extra room. Widths are square
-roots, to keep small steps visible. Thinking and result sizes come from the log where it records them; the others are
+roots, to keep small steps visible. Thinking and tool result sizes come from the log where it records them; the others are
 estimated from the length of the text.
 
 | Column | Meaning |

@@ -1110,7 +1110,7 @@ fn strip_sizes_blocks_by_tokens_and_follows_the_selected_request() {
     let inputs = parse(&events);
     let lines = |current| strip(&inputs[0], current, 100).unwrap();
     let first = lines(None);
-    let results = first[4].0.split_whitespace().nth(1).unwrap();
+    let results = first[4].0.split_whitespace().nth(2).unwrap();
     assert!(results.chars().count() > 2, "{results}");
     assert!(first[3].0.contains('!'));
     assert!(first[5].0.ends_with('›'));
