@@ -16,7 +16,6 @@ pub struct Usage {
     pub input: Option<u64>,
     pub output: Option<u64>,
     pub cache_read: Option<u64>,
-    pub cache_write: Option<u64>,
     pub reasoning: Option<u64>,
     /// Billionths of an AI credit.
     pub nano_credits: Option<u64>,
@@ -29,7 +28,6 @@ impl Usage {
             input: usage["inputTokens"].as_u64(),
             output: usage["outputTokens"].as_u64(),
             cache_read: usage["cacheReadTokens"].as_u64(),
-            cache_write: usage["cacheWriteTokens"].as_u64(),
             reasoning: usage["reasoningTokens"].as_u64(),
             nano_credits: usage["copilotUsage"]["totalNanoAiu"].as_u64(),
             millis: usage["duration"].as_u64(),

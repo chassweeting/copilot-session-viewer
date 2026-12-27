@@ -108,6 +108,12 @@ Below that is what the log shows about the result:
 
 None of this proves that an answer is correct.
 
+### Usage
+
+This adds up the whole input. **Cached** and **New** split the input tokens into those read from the cache and the rest.
+The percentage beside the model time is its share of the elapsed time. `×2` after a skill means that it was loaded twice.
+A child session shows the same figures under **Session details**.
+
 ### What the model did
 
 Open an input or child session to see each request the model made, in order. A row quotes what the model wrote, then

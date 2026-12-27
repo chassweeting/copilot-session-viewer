@@ -47,9 +47,9 @@ impl Drop for TempDir {
 
 /// One log line; `data` is the inside of a JSON object.
 fn event(kind: &str, second: usize, data: &str) -> String {
-    format!(
-        "{{\"type\":\"{kind}\",\"timestamp\":\"2026-01-01T00:00:{second:02}Z\",\"data\":{{{data}}}}}\n"
-    )
+    let (hours, minutes, seconds) = (second / 3600, second / 60 % 60, second % 60);
+    let time = format!("{hours:02}:{minutes:02}:{seconds:02}");
+    format!("{{\"type\":\"{kind}\",\"timestamp\":\"2026-01-01T{time}Z\",\"data\":{{{data}}}}}\n")
 }
 
 /// Start and completion of one tool call.
@@ -362,7 +362,7 @@ fn timeline_shows_what_each_request_did_and_used() {
     script.browse(&path);
     let page = &script.frames[1];
     assert!(page.contains("2 requests · 5.0 credits · model 3.0s"));
-    assert!(page.contains("From cache: 1,800 (90.0%)"));
+    assert!(line_with(page, "Cached  ").starts_with("Cached 1,800 90.0% ██"));
     assert_eq!(
         line_with(page, "I will fix"),
         "▸ 1 “I will fix the parser.” 900 100 20 2.5 1.5s 5.0s"
@@ -939,7 +939,8 @@ fn details_end_with_the_notes_and_limitations() {
         "YOUR INPUT",
         "HOW IT ENDED",
         "OUTSTANDING TOOL WARNINGS",
-        "Models:",
+        "USAGE",
+        "Model ",
         "WHAT THE MODEL DID",
         "NOTES",
         "Usage counts are",
@@ -950,6 +951,103 @@ fn details_end_with_the_notes_and_limitations() {
             .unwrap_or_else(|| panic!("{part} is missing or out of order"))
             .1;
     }
+}
+
+#[test]
+fn usage_lines_up_and_shortens_long_values() {
+    let usage = r#""usage":{"accounting":{"usageId":"u"},"model":"m","inputTokens":17761965,"outputTokens":62391,"cacheReadTokens":17343728,"duration":1279000,"copilotUsage":{"totalNanoAiu":1361200000000}}"#;
+    let skill = |name: &str| event("skill.invoked", 3, &format!(r#""name":"{name}""#));
+    let mut events = vec![
+        event("user.message", 0, r#""interactionId":"i","content":"Go""#),
+        event("assistant.turn_start", 1, ""),
+        event("session.usage_record", 2, usage),
+        skill("beta"),
+        skill("alpha"),
+        skill("beta"),
+        message(
+            "u",
+            4010,
+            r#""interactionId":"i","phase":"final_answer","content":"Done.""#,
+        ),
+    ];
+    let page = |events: &[String], width| {
+        let dir = TempDir::new();
+        let path = dir.session("log", events);
+        let mut script = Script::new((90, width), &[Key::Enter, Key::Char('b'), Key::Char('q')]);
+        script.browse(&path);
+        let rest = script.frames[1].split("USAGE").nth(1).unwrap();
+        rest.split("WHAT THE").next().unwrap().to_string()
+    };
+    let wide = page(&events, 120);
+    for row in [
+        "  Time          1h 06m 50s elapsed · 21m 19s model (32%)",
+        "  Credits       1,361.2",
+        "  Tokens in     17,761,965",
+        "    Cached      17,343,728   97.6%  ███████████████████▌",
+        "    New            418,237    2.4%  ▌",
+        "  Tokens out        62,391",
+        "  Skills        beta ×2, alpha",
+    ] {
+        assert!(
+            wide.lines().any(|line| line.trim_end() == row),
+            "{row:?} in:\n{wide}"
+        );
+    }
+    let narrow = page(&events, 50);
+    assert!(
+        narrow.contains("97.6%") && !narrow.contains('█'),
+        "{narrow}"
+    );
+    assert!(!page(&events, 32).contains("97.6%"));
+
+    events.pop();
+    events.push(message(
+        "u",
+        4010,
+        r#""interactionId":"i","content":"Still going.","toolRequests":[{"toolCallId":"a"}]"#,
+    ));
+    let open = page(&events, 120);
+    assert_eq!(
+        line_with(&open, "Time"),
+        "Time at least 1h 06m 50s elapsed · 21m 19s model"
+    );
+}
+
+#[test]
+fn usage_marks_what_the_log_does_not_say() {
+    let rows = |usage: &str| {
+        let record = format!(r#""usage":{{"accounting":{{"usageId":"u"}},"model":"m"{usage}}}"#);
+        let dir = TempDir::new();
+        let events = [
+            event("user.message", 0, r#""content":"Go""#).replace("2026-01-01T", "unknown "),
+            event("assistant.turn_start", 1, ""),
+            event("session.usage_record", 2, &record),
+        ];
+        let path = dir.session("log", &events);
+        let mut script = Script::new((60, 120), &[Key::Enter, Key::Char('b'), Key::Char('q')]);
+        script.browse(&path);
+        let page = script.frames[1].split("USAGE").nth(1).unwrap().to_string();
+        ["Tokens in", "  Cached  ", "  New  "]
+            .map(|label| line_with(&page, label))
+            .into_iter()
+            .chain([line_with(&page, "Time  ")])
+            .collect::<Vec<_>>()
+    };
+    let unknown = rows("");
+    assert_eq!(unknown[..3], ["Tokens in ?", "Cached ?", "New ?"]);
+    assert_eq!(unknown[3], "Time ? elapsed · ? model");
+    assert_eq!(
+        rows(r#","inputTokens":1200"#)[..3],
+        ["Tokens in 1,200", "Cached ?", "New ?"]
+    );
+    assert_eq!(
+        rows(r#","inputTokens":0,"cacheReadTokens":0"#)[..3],
+        ["Tokens in 0", "Cached 0", "New 0"]
+    );
+    assert_eq!(
+        rows(r#","inputTokens":5,"cacheReadTokens":1200"#)[..3],
+        ["Tokens in 5", "Cached 1,200", "New ?"]
+    );
 }
 
 #[test]

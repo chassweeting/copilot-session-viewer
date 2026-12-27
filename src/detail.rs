@@ -7,7 +7,7 @@ use crate::call::Call;
 use crate::ending::{Outcome, checked, edited_files, outcome};
 use crate::event::{elapsed, iso_format};
 use crate::pattern::re;
-use crate::screen::{Attr, BOLD, DIM, Key, REVERSE, Screen, YELLOW};
+use crate::screen::{Attr, BLUE, BOLD, DIM, Key, REVERSE, Screen, YELLOW};
 use crate::session::{Child, Input, session_elapsed};
 use crate::step::Step;
 use crate::strip::strip;
@@ -83,6 +83,11 @@ pub struct Page {
     visible: usize,
 }
 
+/// Width of the labels beside facts about the input.
+const LABEL: usize = 14;
+/// Width of the bars that show shares of the input tokens.
+const BAR: usize = 20;
+
 /// A terminal needs this many rows before the strip can stay in view.
 const PIN_HEIGHT: usize = 30;
 
@@ -122,13 +127,6 @@ fn or<'a>(text: &'a str, fallback: &'a str) -> &'a str {
     if text.is_empty() { fallback } else { text }
 }
 
-fn request_count(item: &Input) -> String {
-    match item.requests() {
-        0 => "?".into(),
-        count => count.to_string(),
-    }
-}
-
 fn credits(nano: Option<u64>) -> String {
     match nano {
         None => "?".into(),
@@ -141,60 +139,49 @@ fn model_time(millis: Option<u64>) -> String {
     seconds(millis.map(|millis| millis as f64 / 1000.0))
 }
 
-/// Tokens, credits and model time for the whole input.
-fn usage_lines(item: &Input) -> [String; 3] {
-    let (input, cached) = (item.total(|u| u.input), item.total(|u| u.cache_read));
-    let share = match (input, cached) {
-        (Some(input @ 1..), Some(cached)) => {
-            format!(" ({:.1}%)", cached as f64 * 100.0 / input as f64)
-        }
-        _ => String::new(),
+/// A length of time that is easy to read when it is long.
+fn duration(value: f64) -> String {
+    if value < 60.0 {
+        return seconds(Some(value));
+    }
+    let total = value.round_ties_even() as u64;
+    let (hours, minutes, rest) = (total / 3600, total / 60 % 60, total % 60);
+    if hours == 0 {
+        format!("{minutes}m {rest:02}s")
+    } else {
+        format!("{hours}h {minutes:02}m {rest:02}s")
+    }
+}
+
+/// A bar of up to `BAR` cells. Only a share of exactly 0 or 1 looks empty or full.
+fn bar(share: f64) -> String {
+    let halves = match (share * 2.0 * BAR as f64).round() as usize {
+        0 if share > 0.0 => 1,
+        halves if share < 1.0 => halves.min(2 * BAR - 1),
+        _ => 2 * BAR,
     };
-    [
-        format!(
-            "Input tokens: {}   From cache: {}{share}   Output tokens: {}",
-            number(input),
-            number(cached),
-            number(item.total(|u| u.output))
-        ),
-        format!(
-            "Cache write tokens: {}",
-            number(item.total(|u| u.cache_write))
-        ),
-        format!(
-            "AI credits: {}   Model time: {}",
-            credits(item.total(|u| u.nano_credits)),
-            model_time(item.total(|u| u.millis))
-        ),
-    ]
+    "█".repeat(halves / 2) + if halves % 2 == 1 { "▌" } else { "" }
+}
+
+/// Skill names in the order they were first loaded, with repeats counted.
+fn skill_list(skills: &[String]) -> String {
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for skill in skills {
+        match counts.iter_mut().find(|(name, _)| name == skill) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((skill, 1)),
+        }
+    }
+    let names = counts.into_iter().map(|(name, count)| match count {
+        1 => name.to_string(),
+        _ => format!("{name} ×{count}"),
+    });
+    names.collect::<Vec<_>>().join(", ")
 }
 
 /// Text without the most common Markdown markers.
 fn plain(text: &str) -> String {
     re!(r"\*\*(.+?)\*\*|`([^`\n]+)`").replace_all(text, |found| [&found[1], &found[2]].concat())
-}
-
-fn reviewer_metadata(item: &Input, child: &Child) -> Vec<String> {
-    let mut lines = vec![
-        format!("Session: {}", child.session),
-        format!("Parent launch: L{}", item.line),
-        format!("Started: {}", iso_format(item.start)),
-        format!("Ended: {}", iso_format(item.end)),
-        format!(
-            "Models: {}   Requests: {}",
-            or(&item.models.join(", "), "?"),
-            request_count(item)
-        ),
-        format!("Skills: {}", or(&item.skills.join(", "), "none recorded")),
-    ];
-    lines.splice(5..5, usage_lines(item));
-    if item.end.is_some()
-        && item.last != item.end
-        && let Some(span) = elapsed(item.start, item.last)
-    {
-        lines.push(format!("Observed log span: {}", seconds(Some(span))));
-    }
-    lines
 }
 
 /// How to read the numbers on an input's page.
@@ -206,25 +193,6 @@ const NOTES: [&str; 6] = [
     "Tool durations may overlap; do not sum them to calculate elapsed time.",
     "Only this log is included; child-agent logs are not attributed.",
 ];
-
-fn detail_lines(item: &Input) -> Vec<String> {
-    let timing = session_elapsed(item);
-    let mut lines = vec![
-        format!("Models: {}", or(&item.models.join(", "), "unknown")),
-        format!(
-            "Recorded model usage records (requests): {}",
-            request_count(item)
-        ),
-        format!(
-            "Tool starts: {}   Skills: {}",
-            item.tools.len(),
-            or(&item.skills.join(", "), "none recorded")
-        ),
-        format!("Elapsed: {} · {}", timing.label, timing.explanation),
-    ];
-    lines.splice(2..2, usage_lines(item));
-    lines
-}
 
 /// Why a call ended as it did, with the log lines that show it.
 fn evidence(call: &Call) -> String {
@@ -398,9 +366,17 @@ impl Builder<'_> {
         ));
         let owner = self.next();
         if self.section(Section::Metadata, "Session details") {
-            for line in reviewer_metadata(item, child) {
-                self.wrap(&line);
+            self.fact("Session", &child.session);
+            self.fact("Parent launch", &format!("L{}", item.line));
+            self.fact("Started", &iso_format(item.start));
+            self.fact("Ended", &iso_format(item.end));
+            if item.end.is_some()
+                && item.last != item.end
+                && let Some(span) = elapsed(item.start, item.last)
+            {
+                self.fact("Log span", &duration(span));
             }
+            self.usage();
             self.enclose(owner + 1..self.next(), owner);
         }
         self.push(reviewer_title(item, child));
@@ -422,13 +398,126 @@ impl Builder<'_> {
         self.ending();
         self.push("");
         self.warnings();
-        if !item.tools.is_empty() {
-            self.push("");
+        self.heading("Usage");
+        self.usage();
+    }
+
+    fn fact(&mut self, label: &str, text: &str) {
+        let room = self.available.saturating_sub(LABEL).max(2);
+        self.fact_lines(label, wrap_words(text, room));
+    }
+
+    /// Lines beside a dimmed label.
+    fn fact_lines(&mut self, label: &str, lines: Vec<String>) {
+        for (i, line) in lines.iter().enumerate() {
+            let row = self.next();
+            let label = if i == 0 { label } else { "" };
+            self.push(column_with(label, LABEL, false, "~") + line);
+            self.page.muted.insert(row, vec![(0, LABEL)]);
         }
-        for line in detail_lines(item) {
-            let lines = wrap_words(&line, self.available);
-            self.page.lines.extend(lines);
+    }
+
+    /// Models, time, credits, tokens and skills for the whole input.
+    fn usage(&mut self) {
+        let item = self.item;
+        let label = if item.models.len() > 1 {
+            "Models"
+        } else {
+            "Model"
+        };
+        self.fact(label, or(&item.models.join(", "), "unknown"));
+
+        let shown = item.steps.all.iter().filter(|step| step.is_request).count();
+        let recorded = item.requests();
+        let count = |count: usize, name: &str| {
+            let plural = if count == 1 { "" } else { "s" };
+            format!("{} {name}{plural}", number(Some(count as u64)))
+        };
+        let mut activity = count(shown, "request");
+        if recorded < shown {
+            activity += &format!(" (usage recorded for {recorded})");
         }
+        activity += &format!(" · {}", count(item.tools.len(), "tool call"));
+        self.fact("Activity", &activity);
+
+        let timing = session_elapsed(item);
+        let at_least = timing.label.starts_with('≥');
+        // A lower bound must not be rounded up.
+        let value = timing.value.map(|value| match at_least && value >= 60.0 {
+            true => value.floor(),
+            false => value,
+        });
+        let mut time = match value {
+            Some(value) if at_least => format!("at least {} elapsed", duration(value)),
+            Some(value) => format!("{} elapsed", duration(value)),
+            None => "? elapsed".into(),
+        };
+        if let Some(millis) = item.total(|u| u.millis) {
+            let model = millis as f64 / 1000.0;
+            time += &format!(" · {} model", duration(model));
+            // Requests can overlap, and a lower bound would overstate the share.
+            if let Some(value) = value.filter(|&value| !at_least && value >= model)
+                && value > 0.0
+            {
+                time += &format!(" ({:.0}%)", model * 100.0 / value);
+            }
+        } else {
+            time += " · ? model";
+        }
+        self.fact("Time", &time);
+
+        let credits = credits(item.total(|u| u.nano_credits));
+        let credits = match credits.split_once('.') {
+            Some((whole, rest)) => format!("{}.{rest}", number(whole.parse().ok())),
+            None => credits,
+        };
+        self.fact("Credits", &credits);
+        self.push("");
+        self.tokens();
+        self.push("");
+        self.fact("Skills", or(&skill_list(&item.skills), "none recorded"));
+    }
+
+    fn tokens(&mut self) {
+        let item = self.item;
+        let (input, cached) = (item.total(|u| u.input), item.total(|u| u.cache_read));
+        let output = number(item.total(|u| u.output));
+        let total = number(input);
+        let size = [input, cached].map(|n| number(n).len());
+        let size = size[0].max(size[1]).max(output.len());
+        self.fact("Tokens in", &format!("{total:>size$}"));
+        let new = input
+            .zip(cached)
+            .and_then(|(input, cached)| input.checked_sub(cached));
+        // The new tokens' percentage is the remainder, so that the two add up to 100.
+        let share = match (input, cached, new) {
+            (Some(input @ 1..), Some(cached), Some(_)) => Some(cached as f64 / input as f64),
+            _ => None,
+        };
+        let percent = share.map(|share| (share * 1000.0).round() / 10.0);
+        let rest = |whole: f64| move |part: f64| whole - part;
+        for (label, tokens, share, percent) in [
+            ("  Cached", cached, share, percent),
+            ("  New", new, share.map(rest(1.0)), percent.map(rest(100.0))),
+        ] {
+            let row = self.next();
+            let mut text = format!("{:>size$}", number(tokens));
+            if let Some((share, percent)) = share.zip(percent) {
+                let percent = format!("  {percent:>5.1}%");
+                if LABEL + size + percent.len() <= self.available {
+                    text += &percent;
+                }
+                let start = LABEL + text.len() + 2;
+                let bar = bar(share);
+                if start + BAR <= self.available && !bar.is_empty() {
+                    text += &format!("  {bar}");
+                    let blocks = (start, cell_width(&bar), BLUE);
+                    self.page.styled.insert(row, vec![blocks]);
+                }
+            }
+            self.fact_lines(label, vec![text]);
+        }
+        self.fact("Tokens out", &format!("{output:>size$}"));
     }
 
     /// How the input ended, then evidence about its result. The log cannot show
@@ -519,7 +608,6 @@ impl Builder<'_> {
         if let Some(next) = self.next_input {
             facts.push(("Next input", format!("“{}”", next.text)));
         }
-        const LABEL: usize = 14;
         let room = self.available.saturating_sub(LABEL).max(2);
         for (label, text) in facts {
             if text.is_empty() {
@@ -527,12 +615,7 @@ impl Builder<'_> {
             }
             // A preview needs only the start of a long answer.
             let text: String = text.chars().take(4 * room).collect();
-            for (i, line) in wrap_limited(&text, room, 2).iter().enumerate() {
-                let row = self.next();
-                let label = if i == 0 { label } else { "" };
-                self.push(column_with(label, LABEL, false, "~") + line);
-                self.page.muted.insert(row, vec![(0, LABEL)]);
-            }
+            self.fact_lines(label, wrap_limited(&text, room, 2));
         }
     }
 
@@ -915,6 +998,14 @@ impl DetailState {
             builder.heading("Notes");
             for note in NOTES {
                 let lines = wrap_words(note, builder.available);
+                builder.page.lines.extend(lines);
+            }
+            let timing = session_elapsed(item);
+            if timing.value.is_some() {
+                let mut end = timing.explanation;
+                end[..1].make_ascii_lowercase();
+                let note = format!("Elapsed time is measured to the {end}.");
+                let lines = wrap_words(&note, builder.available);
                 builder.page.lines.extend(lines);
             }
         }
