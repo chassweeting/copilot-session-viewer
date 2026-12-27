@@ -197,6 +197,16 @@ fn reviewer_metadata(item: &Input, child: &Child) -> Vec<String> {
     lines
 }
 
+/// How to read the numbers on an input's page.
+const NOTES: [&str; 6] = [
+    "Usage counts are recorded API usage events, not guaranteed complete request counts.",
+    "Each request sends the whole conversation again, so input tokens add up quickly.",
+    "Tokens read from the cache are part of the input and cost much less.",
+    "Tool success is a tool outcome, not proof that a command or test passed.",
+    "Tool durations may overlap; do not sum them to calculate elapsed time.",
+    "Only this log is included; child-agent logs are not attributed.",
+];
+
 fn detail_lines(item: &Input) -> Vec<String> {
     let timing = session_elapsed(item);
     let mut lines = vec![
@@ -211,14 +221,6 @@ fn detail_lines(item: &Input) -> Vec<String> {
             or(&item.skills.join(", "), "none recorded")
         ),
         format!("Elapsed: {} · {}", timing.label, timing.explanation),
-        String::new(),
-        "Usage counts are recorded API usage events, not guaranteed complete request counts."
-            .into(),
-        "Each request sends the whole conversation again, so input tokens add up quickly.".into(),
-        "Tokens read from the cache are part of the input and cost much less.".into(),
-        "Tool success is a tool outcome, not proof that a command or test passed.".into(),
-        "Tool durations may overlap; do not sum them to calculate elapsed time.".into(),
-        "Only this log is included; child-agent logs are not attributed.".into(),
     ];
     lines.splice(2..2, usage_lines(item));
     lines
@@ -424,9 +426,6 @@ impl Builder<'_> {
             self.push("");
         }
         for line in detail_lines(item) {
-            if line.is_empty() {
-                self.push("");
-            }
             let lines = wrap_words(&line, self.available);
             self.page.lines.extend(lines);
         }
@@ -909,6 +908,16 @@ impl DetailState {
             Some(child) => builder.child_summary(child),
             None => builder.input_summary(),
         }
+        if !item.steps.all.is_empty() || item.child.is_some() {
+            builder.timeline();
+        }
+        if item.child.is_none() {
+            builder.heading("Notes");
+            for note in NOTES {
+                let lines = wrap_words(note, builder.available);
+                builder.page.lines.extend(lines);
+            }
+        }
         if !item.warnings.is_empty() {
             builder.heading("Limitations");
             let warnings: &BTreeSet<String> = &item.warnings;
@@ -916,9 +925,6 @@ impl DetailState {
                 let lines = wrap_words(&format!("  {warning}"), builder.available);
                 builder.page.lines.extend(lines);
             }
-        }
-        if !item.steps.all.is_empty() || item.child.is_some() {
-            builder.timeline();
         }
         let available = builder.available;
         let mut page = builder.page;
@@ -977,7 +983,6 @@ impl DetailState {
         }
     }
 
-    /// Draw the page below the breadcrumb; returns the footer hint.
     /// Move the view as little as possible to keep the cursor in it.
     fn scroll(&mut self, page: &Page) {
         self.offset = self
@@ -987,6 +992,7 @@ impl DetailState {
             .min(page.lines.len().saturating_sub(page.visible));
     }
 
+    /// Draw the page below the breadcrumb; returns the footer hint.
     pub fn draw(&self, page: &Page, screen: &mut Screen) -> String {
         let action = self.action(page);
         let available = screen.width.saturating_sub(3).max(1);

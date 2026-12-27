@@ -923,6 +923,36 @@ fn ending_shows_the_answer_checks_and_later_edits() {
 }
 
 #[test]
+fn details_end_with_the_notes_and_limitations() {
+    let dir = TempDir::new();
+    let events = [
+        event("user.message", 0, r#""content":"Go""#),
+        event("assistant.turn_start", 1, ""),
+        call("a", 2, "bash", r#""command":"ls""#, r#""success":false"#),
+        request("one", 3) + &message("one", 4, r#""content":"Looking.""#),
+    ];
+    let path = dir.session("log", &events);
+    let mut script = Script::new((90, 120), &[Key::Enter, Key::Char('b'), Key::Char('q')]);
+    script.browse(&path);
+    let mut rest = script.frames[1].as_str();
+    for part in [
+        "YOUR INPUT",
+        "HOW IT ENDED",
+        "OUTSTANDING TOOL WARNINGS",
+        "Models:",
+        "WHAT THE MODEL DID",
+        "NOTES",
+        "Usage counts are",
+        "LIMITATIONS",
+    ] {
+        let found = rest.split_once(part);
+        rest = found
+            .unwrap_or_else(|| panic!("{part} is missing or out of order"))
+            .1;
+    }
+}
+
+#[test]
 fn ending_separates_interrupted_unmarked_and_missing_answers() {
     let start = || {
         vec![
