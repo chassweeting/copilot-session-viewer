@@ -7,6 +7,8 @@ and warnings. It is read-only. It never runs logged commands, changes logs or se
 
 ![Inputs in one session, with child reviews, a warning, token counts and elapsed times](docs/images/session.png)
 
+![What the model did for one input: each request with its cached and new tokens, credits and times](docs/images/timeline.png)
+
 It runs on macOS and 64-bit Linux; only macOS has been tested.
 
 ## Install and run
@@ -49,7 +51,7 @@ HOME="$PWD/demo" copilot-sessions
 |---|---|---|
 | `↑` / `↓` or `j` / `k` | Move | Move |
 | `PgUp` / `PgDn` | Move a page | Move a page in details |
-| `Enter` | Open session | Open input details; show or hide a section or evidence |
+| `Enter` | Open session | Open input details; expand or collapse a row or section |
 | `→` / `←` | `→` expands a parent, then opens it; `←` collapses it | The same for inputs with children; otherwise go deeper or back |
 | `/` | Filter by ID, title or first request | Filter inputs by text, model or skill |
 | `t` `d` `r` `c` `o` | | Sort by tokens, duration, requests, tool calls or original order |
@@ -82,11 +84,32 @@ Views refresh every two seconds.
 | `≥ 200.0s` | Time to the last linked activity; the ending is unknown |
 | `-` | No usable timestamps |
 
-- **Requests** counts the usage records linked to an input. Cache tokens are not added to input tokens.
+- **Requests** counts the usage records linked to an input.
+- **In** counts all input tokens, including those read from the cache.
 - **Tools** counts calls started, not calls that succeeded.
 - **Child metrics** stay on the child's row and are never added to the parent's.
 - **Child sessions** are linked when a session runs `copilot -p …` and the log shows the child's session ID. More commands
   may follow the prompt if the output has exactly one child session ID. Other ways of starting a session are not guessed.
+
+### What the model did
+
+Open an input or child session to see each request the model made, in order. A row quotes what the model wrote, then
+lists the tools it called. Expand a row to read the whole message, then a tool call to see its command and result. Long
+commands and results are cut to their first and last ten lines, and very long lines are shortened.
+
+| Column | Meaning |
+|---|---|
+| Cached | Input tokens read from the cache, which cost much less |
+| New in | The rest of the input |
+| Out | Output tokens, including any reasoning |
+| Credits | AI credits recorded for the request |
+| Model | Time the request took |
+| Tools | Time from the first tool call's start to the last one's end |
+
+Each request sends the whole conversation again, so ten short requests in a long session can add up to millions of input
+tokens. Narrow terminals drop some columns; expanding a row still shows those figures. Logs from older Copilot CLI
+versions may not record usage. Models often don't say why they did something, and most reasoning can't be read from the
+log, so the row then shows only what happened.
 
 ## Renaming sessions
 
@@ -102,7 +125,7 @@ The picker shows the new name at its next refresh.
 
 | Files in `src/` | Purpose |
 |---|---|
-| `event`, `call`, `shell`, `session` | Read a log and link inputs, tool calls and child sessions |
+| `event`, `call`, `step`, `shell`, `session` | Read a log and link inputs, model requests, tool calls and child sessions |
 | `picker`, `browse`, `detail`, `table`, `search` | The views and their search field |
 | `screen`, `tty`, `sys` | Cell buffer, terminal input and output, system calls |
 | `json`, `pattern`, `time`, `text`, `unicode` | Small replacements for library features |

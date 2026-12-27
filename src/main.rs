@@ -11,6 +11,7 @@ mod screen;
 mod search;
 mod session;
 mod shell;
+mod step;
 mod sys;
 mod table;
 #[cfg(test)]

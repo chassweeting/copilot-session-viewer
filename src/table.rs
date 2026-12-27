@@ -46,11 +46,10 @@ pub fn draw_breadcrumb(screen: &mut Screen, route: &[String], status: &str) {
     }
 }
 
-pub const CALL_COLUMNS: [&str; 5] = ["Line", "Tool", "Action or target", "Outcome", "Time"];
 pub type CallLayout = [usize; 5];
 
 pub fn call_layout(calls: &[Call], width: usize) -> Option<CallLayout> {
-    let mut sizes = CALL_COLUMNS.map(str::len);
+    let mut sizes = [4, 4, 6, 7, 4];
     for call in calls {
         for (size, value) in sizes.iter_mut().zip(call.fields()) {
             *size = (*size).max(cell_width(&value));
@@ -62,20 +61,16 @@ pub fn call_layout(calls: &[Call], width: usize) -> Option<CallLayout> {
     (sizes[2] >= 6).then_some(sizes)
 }
 
-/// Lines for one call; `parent_line` is set when it is nested under a turn.
+/// Lines for one call.
 pub fn call_rows(
     fields: &[String; 5],
     marker: char,
     layout: Option<&CallLayout>,
     width: usize,
-    parent_line: Option<usize>,
 ) -> Vec<String> {
     let [location, tool, action, outcome, duration] = fields;
     let Some(layout) = layout else {
-        let prefix = match parent_line {
-            Some(line) => format!("{marker}{}", " ".repeat(6 + format!("L{line}").len())),
-            None => format!("{marker}   {location} "),
-        };
+        let prefix = format!("{marker}   {location} ");
         let prefix: String = prefix
             .chars()
             .take(width.saturating_sub(2).max(1))
@@ -87,18 +82,11 @@ pub fn call_rows(
             wrap_cells(&text, width.saturating_sub(indent).max(2)),
         );
     };
-    let mut cells: Vec<Vec<String>> = fields
+    let cells: Vec<Vec<String>> = fields
         .iter()
         .zip(layout)
         .map(|(value, &size)| wrap_cells(value, size))
         .collect();
-    if parent_line.is_some() {
-        cells[0] = vec![String::new()];
-        cells[1] = wrap_cells(tool, layout[1] - 2)
-            .into_iter()
-            .map(|part| format!("  {part}"))
-            .collect();
-    }
     let height = cells.iter().map(Vec::len).max().unwrap_or(0);
     (0..height)
         .map(|line| {
@@ -146,10 +134,9 @@ pub fn table_values(item: &Input) -> [String; 9] {
         or(item.models.join(","), "?"),
         number(item.total(|u| u.input)),
         number(item.total(|u| u.output)),
-        if item.usage.is_empty() {
-            "?".into()
-        } else {
-            item.usage.len().to_string()
+        match item.requests() {
+            0 => "?".into(),
+            count => count.to_string(),
         },
         item.tools.len().to_string(),
         or(item.skills.join(","), "-"),
@@ -294,7 +281,7 @@ pub fn order_inputs(inputs: &mut [Rc<Input>], order: Order) {
         Order::Chronological => None,
         Order::Tokens => Some((item.total(|u| u.input)? + item.total(|u| u.output)?) as f64),
         Order::Elapsed => session_elapsed(item).value,
-        Order::Requests => Some(item.usage.len() as f64).filter(|&count| count > 0.0),
+        Order::Requests => Some(item.requests() as f64).filter(|&count| count > 0.0),
         Order::Tools => Some(item.tools.len() as f64),
     };
     inputs.sort_by(|a, b| {

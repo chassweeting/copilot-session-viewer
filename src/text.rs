@@ -153,6 +153,32 @@ pub fn split_lines(text: &str) -> Vec<&str> {
     lines
 }
 
+/// Lines to show from a logged message, without blank lines at either end.
+pub fn log_lines(text: &str) -> Vec<String> {
+    let mut lines: Vec<String> = split_lines(text)
+        .into_iter()
+        .map(|line| safe_display(&expand_tabs(line, 4)).trim_end().to_string())
+        .skip_while(String::is_empty)
+        .collect();
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines
+}
+
+/// Word wrap, marking text beyond `limit` lines with `…`.
+pub fn wrap_limited(text: &str, width: usize, limit: usize) -> Vec<String> {
+    let mut lines = wrap_words(text, width);
+    if lines.len() > limit {
+        lines.truncate(limit);
+        if let Some(last) = lines.last_mut() {
+            while cell_width(last) >= width && last.pop().is_some() {}
+            last.push('…');
+        }
+    }
+    lines
+}
+
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }

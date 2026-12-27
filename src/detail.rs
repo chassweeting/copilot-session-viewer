@@ -8,10 +8,11 @@ use crate::event::{elapsed, iso_format};
 use crate::pattern::re;
 use crate::screen::{Attr, BOLD, DIM, Key, REVERSE, Screen, YELLOW};
 use crate::session::{Child, Input, session_elapsed};
-use crate::table::{CALL_COLUMNS, CallLayout, call_layout, call_rows, footer, hang};
+use crate::step::Step;
+use crate::table::{CallLayout, call_layout, call_rows, footer};
 use crate::text::{
-    cell_width, char_len, expand_tabs, file_name, number, parent_name, safe_display, seconds,
-    shorten, split_lines, wrap_cells, wrap_words,
+    cell_width, column_with, expand_tabs, file_name, number, parent_name, safe_display, seconds,
+    shorten, split_lines, wrap_cells, wrap_limited, wrap_words,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -20,17 +21,37 @@ pub enum Section {
     Metadata,
 }
 
-/// A call whose evidence can be shown, as its first row and log line.
-type Target = (usize, usize);
+/// Where a call is listed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Place {
+    Warnings,
+    Timeline,
+}
+
+/// A call whose evidence can be shown, by its log line.
+type Target = (Place, usize);
+
+/// Columns after the description of each step, with the order in which they
+/// are dropped to fit a narrow terminal.
+const STEP_COLUMNS: [(&str, usize); 6] = [
+    ("Cached", 5),
+    ("New in", 3),
+    ("Out", 0),
+    ("Credits", 1),
+    ("Model", 4),
+    ("Tools", 2),
+];
+/// Columns before the description: a marker, an arrow and the request number.
+const STEP_INDENT: usize = 8;
 
 /// What the reader has opened, and where they are.
 #[derive(Default)]
 pub struct DetailState {
     offset: usize,
     cursor: usize,
-    /// Turns that are expanded, by the log line of their first call.
-    open_turns: HashSet<usize>,
-    inspection: Option<Target>,
+    /// Steps that are expanded, by log line.
+    open_steps: HashSet<usize>,
+    inspected: HashSet<Target>,
     sections: HashSet<Section>,
 }
 
@@ -40,9 +61,10 @@ pub struct Page {
     pub lines: Vec<String>,
     /// Label of the call being inspected, for the breadcrumb.
     pub inspected: Option<String>,
-    turn_at: HashMap<usize, usize>,
-    turn_headers: HashMap<usize, usize>,
-    inspect_at: HashMap<usize, Target>,
+    /// The first row and log line of the step that each row describes.
+    step_at: HashMap<usize, (usize, usize)>,
+    /// The first row of the call that each row describes.
+    inspect_at: HashMap<usize, (usize, Target)>,
     section_at: HashMap<usize, Section>,
     /// Lines inside an opened item, and the line that opened it.
     enclosing: HashMap<usize, usize>,
@@ -90,11 +112,55 @@ fn or<'a>(text: &'a str, fallback: &'a str) -> &'a str {
 }
 
 fn request_count(item: &Input) -> String {
-    if item.usage.is_empty() {
-        "?".into()
-    } else {
-        item.usage.len().to_string()
+    match item.requests() {
+        0 => "?".into(),
+        count => count.to_string(),
     }
+}
+
+fn credits(nano: Option<u64>) -> String {
+    match nano {
+        None => "?".into(),
+        Some(nano @ 1..1_000_000_000) => format!("{:.2}", nano as f64 / 1e9),
+        Some(nano) => format!("{:.1}", nano as f64 / 1e9),
+    }
+}
+
+fn model_time(millis: Option<u64>) -> String {
+    seconds(millis.map(|millis| millis as f64 / 1000.0))
+}
+
+/// Tokens, credits and model time for the whole input.
+fn usage_lines(item: &Input) -> [String; 3] {
+    let (input, cached) = (item.total(|u| u.input), item.total(|u| u.cache_read));
+    let share = match (input, cached) {
+        (Some(input @ 1..), Some(cached)) => {
+            format!(" ({:.1}%)", cached as f64 * 100.0 / input as f64)
+        }
+        _ => String::new(),
+    };
+    [
+        format!(
+            "Input tokens: {}   From cache: {}{share}   Output tokens: {}",
+            number(input),
+            number(cached),
+            number(item.total(|u| u.output))
+        ),
+        format!(
+            "Cache write tokens: {}",
+            number(item.total(|u| u.cache_write))
+        ),
+        format!(
+            "AI credits: {}   Model time: {}",
+            credits(item.total(|u| u.nano_credits)),
+            model_time(item.total(|u| u.millis))
+        ),
+    ]
+}
+
+/// Text without the most common Markdown markers.
+fn plain(text: &str) -> String {
+    re!(r"\*\*(.+?)\*\*|`([^`\n]+)`").replace_all(text, |found| [&found[1], &found[2]].concat())
 }
 
 fn reviewer_metadata(item: &Input, child: &Child) -> Vec<String> {
@@ -108,18 +174,9 @@ fn reviewer_metadata(item: &Input, child: &Child) -> Vec<String> {
             or(&item.models.join(", "), "?"),
             request_count(item)
         ),
-        format!(
-            "Tokens in/out: {} / {}",
-            number(item.total(|u| u.input)),
-            number(item.total(|u| u.output))
-        ),
-        format!(
-            "Cache read/write: {} / {}",
-            number(item.total(|u| u.cache_read)),
-            number(item.total(|u| u.cache_write))
-        ),
         format!("Skills: {}", or(&item.skills.join(", "), "none recorded")),
     ];
+    lines.splice(5..5, usage_lines(item));
     if item.end.is_some()
         && item.last != item.end
         && let Some(span) = elapsed(item.start, item.last)
@@ -131,21 +188,11 @@ fn reviewer_metadata(item: &Input, child: &Child) -> Vec<String> {
 
 fn detail_lines(item: &Input) -> Vec<String> {
     let timing = session_elapsed(item);
-    vec![
+    let mut lines = vec![
         format!("Models: {}", or(&item.models.join(", "), "unknown")),
         format!(
             "Recorded model usage records (requests): {}",
             request_count(item)
-        ),
-        format!(
-            "Input tokens: {}   Output tokens: {}",
-            number(item.total(|u| u.input)),
-            number(item.total(|u| u.output))
-        ),
-        format!(
-            "Cache read tokens: {}   Cache write tokens: {}",
-            number(item.total(|u| u.cache_read)),
-            number(item.total(|u| u.cache_write))
         ),
         format!(
             "Tool starts: {}   Skills: {}",
@@ -156,11 +203,14 @@ fn detail_lines(item: &Input) -> Vec<String> {
         String::new(),
         "Usage counts are recorded API usage events, not guaranteed complete request counts."
             .into(),
-        "Tokens are summed per request; cached tokens are shown separately, not added.".into(),
+        "Each request sends the whole conversation again, so input tokens add up quickly.".into(),
+        "Tokens read from the cache are part of the input and cost much less.".into(),
         "Tool success is a tool outcome, not proof that a command or test passed.".into(),
         "Tool durations may overlap; do not sum them to calculate elapsed time.".into(),
         "Only this log is included; child-agent logs are not attributed.".into(),
-    ]
+    ];
+    lines.splice(2..2, usage_lines(item));
+    lines
 }
 
 /// Why a call ended as it did, with the log lines that show it.
@@ -236,25 +286,38 @@ impl Builder<'_> {
         open
     }
 
-    fn call(&mut self, rows: Vec<String>, call: &Call, evidence_indent: usize) {
+    fn call(&mut self, rows: Vec<String>, call: &Call, place: Place, indent: usize) {
         let start = self.next();
-        let target = (start, call.line);
+        let target = (place, call.line);
         self.page.focus_stops.push(start);
         self.page.lines.extend(rows);
         let end = self.next();
         self.page
             .inspect_at
-            .extend((start..end).map(|row| (row, target)));
-        if self.state.inspection != Some(target) {
+            .extend((start..end).map(|row| (row, (start, target))));
+        if !self.state.inspected.contains(&target) {
             return;
         }
-        self.page.inspected = Some(or(&call.label, &call.name).into());
-        let indent = evidence_indent.min(self.available.saturating_sub(2));
-        let chunks = wrap_cells(&evidence(call), (self.available - indent).max(2));
-        for chunk in chunks {
-            self.push(" ".repeat(indent) + &chunk);
+        self.indented(&evidence(call), indent, wrap_words);
+        for (title, lines) in [("Command:", &call.command), ("Result:", &call.result)] {
+            if !lines.is_empty() {
+                self.indented(title, indent, wrap_words);
+            }
+            for line in lines {
+                self.indented(line, indent + 2, wrap_cells);
+            }
+        }
+        if (start..self.next()).contains(&self.state.cursor) {
+            self.page.inspected = Some(or(&call.label, &call.name).into());
         }
         self.enclose(end..self.next(), start);
+    }
+
+    fn indented(&mut self, text: &str, indent: usize, wrap: impl Fn(&str, usize) -> Vec<String>) {
+        let indent = indent.min(self.available.saturating_sub(2));
+        for chunk in wrap(text, (self.available - indent).max(2)) {
+            self.push(" ".repeat(indent) + &chunk);
+        }
     }
 
     fn warnings(&mut self) {
@@ -285,7 +348,8 @@ impl Builder<'_> {
             } else {
                 format!("{place}  {outcome} · {}", call.label)
             };
-            self.call(wrap_cells(&title, self.available.max(2)), call, 2);
+            let rows = wrap_cells(&title, self.available.max(2));
+            self.call(rows, call, Place::Warnings, 2);
         }
     }
 
@@ -294,8 +358,7 @@ impl Builder<'_> {
         if child.conclusion.is_empty() {
             self.push("No final child statement recorded.");
         } else {
-            let statement = re!(r"\*\*(.+?)\*\*|`([^`\n]+)`")
-                .replace_all(&child.conclusion, |found| [&found[1], &found[2]].concat());
+            let statement = plain(&child.conclusion);
             let lead = re!(r"\A\*\*(.+?)\*\*(?:\s|[.:,]|$)").captures(&child.conclusion);
             let first = match &lead {
                 Some(lead) => &lead[1],
@@ -355,102 +418,163 @@ impl Builder<'_> {
         }
     }
 
-    fn turns(&mut self) {
+    fn timeline(&mut self) {
         let item = self.item;
-        let layout = call_layout(&item.tools, self.available);
-        if layout.is_some() {
-            let header = CALL_COLUMNS.map(String::from);
-            let rows = call_rows(&header, ' ', layout.as_ref(), self.available, None);
-            self.page.lines.extend(rows);
+        self.heading("What the model did");
+        let requests = item.steps.all.iter().filter(|step| step.is_request);
+        let (shown, recorded) = (requests.count(), item.requests());
+        let plural = if shown == 1 { "" } else { "s" };
+        let mut totals = vec![format!("{shown} request{plural}")];
+        if recorded < shown {
+            totals.push(format!("usage recorded for {recorded}"));
         }
-        for turn in &item.turns {
-            let calls: Vec<&Call> = turn.iter().map(|&i| &item.tools[i]).collect();
-            if let [call] = calls[..] {
-                self.turn_call(call, layout.as_ref(), None, 4);
+        if let Some(nano) = item.total(|u| u.nano_credits) {
+            totals.push(format!("{} credits", credits(Some(nano))));
+        }
+        if let Some(millis) = item.total(|u| u.millis) {
+            totals.push(format!("model {}", model_time(Some(millis))));
+        }
+        if item.steps.all.is_empty() {
+            self.push("No model activity recorded.");
+            return;
+        }
+        self.wrap(&totals.join(" · "));
+
+        let values: Vec<[String; 6]> = item
+            .steps
+            .all
+            .iter()
+            .map(|step| step_values(step, &item.tools))
+            .collect();
+        let (columns, room) = step_layout(&values, self.available);
+        let cells = |values: [&str; 6]| -> String {
+            columns
+                .iter()
+                .map(|&(i, size)| "  ".to_string() + &column_with(values[i], size, true, "~"))
+                .collect()
+        };
+        let titles = cells(STEP_COLUMNS.map(|(title, _)| title));
+        let row = self.next();
+        self.push(format!(
+            "     # {}{titles}",
+            column_with("  Did", room + 1, false, "~")
+        ));
+        self.page.muted.insert(row, vec![(0, self.available)]);
+
+        let calls = call_layout(&item.tools, self.available);
+        let mut number = 0;
+        for (step, values) in item.steps.all.iter().zip(&values) {
+            number += usize::from(step.is_request);
+            let label = if step.is_request {
+                number.to_string()
+            } else {
+                String::new()
+            };
+            let start = self.next();
+            let marker = self.step_marker(step);
+            let open = self.state.open_steps.contains(&step.line);
+            let arrow = match (step.note.is_empty(), open) {
+                (false, _) => ' ',
+                (_, true) => '▾',
+                (_, false) => '▸',
+            };
+            for (i, text) in step_text(step, &item.tools, room).iter().enumerate() {
+                let line = if i == 0 {
+                    let text = column_with(text, room, false, "~");
+                    let cells = cells(values.each_ref().map(String::as_str));
+                    format!("{marker} {arrow} {label:>3} {text}{cells}")
+                } else {
+                    " ".repeat(STEP_INDENT) + text
+                };
+                self.push(line.trim_end());
+            }
+            if marker == '!' {
+                self.page.warning_rows.insert(start);
+            }
+            self.page.muted.insert(start, vec![(4, 3)]);
+            if !step.note.is_empty() {
                 continue;
             }
-            let first = calls[0].line;
-            let header = self.next();
-            let indent = self.turn_header(&calls, layout.as_ref());
-            if self.state.open_turns.contains(&first) {
-                for call in calls {
-                    self.turn_call(call, layout.as_ref(), Some((first, header)), indent);
+            self.page.focus_stops.push(start);
+            let end = self.next();
+            self.page
+                .step_at
+                .extend((start..end).map(|row| (row, (start, step.line))));
+            if open {
+                self.step_details(step, start);
+                for &call in &step.calls {
+                    self.step_call(&item.tools[call], calls.as_ref(), start);
                 }
             }
         }
     }
 
-    /// Draw the summary row of a multi-call turn; returns the evidence indent.
-    fn turn_header(&mut self, calls: &[&Call], layout: Option<&CallLayout>) -> usize {
-        let first = calls[0];
-        let row = self.next();
-        let extra = calls.len() - 1;
-        let flagged = calls.iter().filter(|call| call.flagged).count();
-        let missing = calls.iter().filter(|call| call.end_line.is_none()).count();
-        let mut summary = format!(
-            "{} · {extra} more call{}",
-            first.label,
-            if extra == 1 { "" } else { "s" }
-        );
-        if flagged > 0 {
-            summary += &format!(" · {flagged} flagged");
-        }
-        if missing > 0 {
-            summary += &format!(" · {missing} unmatched");
-        }
-        let marker = match (flagged, missing) {
-            (1.., _) => '!',
-            (0, 1..) => '?',
-            _ => ' ',
-        };
-        let glyph = if self.state.open_turns.contains(&first.line) {
-            '▾'
-        } else {
-            '▸'
-        };
-        let location = format!("L{}", first.line);
-        let size = layout.map_or(0, |layout| layout[0]);
-        let prefix = format!("{marker} {glyph} {location:size$} ");
-        let room = self.available.saturating_sub(char_len(&prefix)).max(2);
-        self.page.focus_stops.push(row);
-        self.page.turn_headers.insert(first.line, row);
-        self.page.muted.insert(row, vec![(4, location.len())]);
-        if flagged > 0 {
-            self.page.warning_rows.insert(row);
-        }
-        self.page
-            .lines
-            .extend(hang(&prefix, wrap_cells(&summary, room)));
-        let rows = row..self.next();
-        self.page.turn_at.extend(rows.map(|row| (row, first.line)));
-        cell_width(&prefix) + 2
+    fn step_marker(&self, step: &Step) -> char {
+        let markers = || step.calls.iter().map(|&i| call_marker(&self.item.tools[i]));
+        ['!', '?']
+            .into_iter()
+            .find(|&marker| markers().any(|found| found == marker))
+            .unwrap_or(' ')
     }
 
-    /// Draw one call; `parent` is its turn's first log line and header row.
-    fn turn_call(
-        &mut self,
-        call: &Call,
-        layout: Option<&CallLayout>,
-        parent: Option<(usize, usize)>,
-        evidence_indent: usize,
-    ) {
+    /// Everything recorded about one step, apart from its calls.
+    fn step_details(&mut self, step: &Step, header: usize) {
+        let start = self.next();
+        let mut about = vec![format!("L{}", step.line)];
+        if !step.model.is_empty() {
+            let effort = if step.effort.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", step.effort)
+            };
+            about.push(format!("{}{effort}", step.model));
+        }
+        if let Some(usage) = &step.usage {
+            about.push(format!(
+                "{} tokens in: {} cached, {} new",
+                number(usage.input),
+                number(usage.cache_read),
+                number(usage.new_input())
+            ));
+            about.push(format!("{} tokens out", number(usage.output)));
+            about.push(format!("{} credits", credits(usage.nano_credits)));
+            about.push(model_time(usage.millis));
+        }
+        self.indented(&about.join(" · "), STEP_INDENT, wrap_words);
+        if !step.message.is_empty() {
+            self.indented(
+                &format!("Message at L{}:", step.message_line),
+                STEP_INDENT,
+                wrap_words,
+            );
+        }
+        for line in &step.message {
+            self.indented(line, STEP_INDENT + 2, wrap_words);
+        }
+        let hidden = step.usage.as_ref().and_then(|usage| usage.reasoning);
+        if !step.reasoning.is_empty() {
+            self.indented("Reasoning:", STEP_INDENT, wrap_words);
+            for line in &step.reasoning {
+                self.indented(line, STEP_INDENT + 2, wrap_words);
+            }
+        } else if let Some(tokens @ 1..) = hidden {
+            let text = format!(
+                "{} reasoning tokens, not readable in the log",
+                number(Some(tokens))
+            );
+            self.indented(&text, STEP_INDENT, wrap_words);
+        }
+        self.enclose(start..self.next(), header);
+    }
+
+    fn step_call(&mut self, call: &Call, layout: Option<&CallLayout>, header: usize) {
         let row = self.next();
         if call.flagged {
             self.page.warning_rows.insert(row);
         }
         let fields = call.fields();
-        let parent_line = parent.map(|(line, _)| line);
-        let rows = call_rows(
-            &fields,
-            call_marker(call),
-            layout,
-            self.available,
-            parent_line,
-        );
-        let mut spans = Vec::new();
-        if parent.is_none() {
-            spans.push((4, fields[0].len()));
-        }
+        let rows = call_rows(&fields, call_marker(call), layout, self.available);
+        let mut spans = vec![(4, fields[0].len())];
         if fields[3].starts_with('✓') {
             if let Some(layout) = layout {
                 spans.push((7 + layout[..3].iter().sum::<usize>(), 1));
@@ -462,11 +586,122 @@ impl Builder<'_> {
             spans.push((0, self.available.min(cell_width(&rows[0]))));
         }
         self.page.muted.insert(row, spans);
-        if let Some((_, header)) = parent {
-            self.enclose(row..row + rows.len(), header);
-        }
-        self.call(rows, call, evidence_indent);
+        self.enclose(row..row + rows.len(), header);
+        self.call(rows, call, Place::Timeline, STEP_INDENT);
     }
+}
+
+/// Values for `STEP_COLUMNS`. Only requests have usage to show or to lack.
+fn step_values(step: &Step, tools: &[Call]) -> [String; 6] {
+    let tool_time = if step.calls.is_empty() {
+        String::new()
+    } else {
+        seconds(step.tool_time(tools))
+    };
+    if !step.is_request {
+        let mut values = [const { String::new() }; 6];
+        values[5] = tool_time;
+        return values;
+    }
+    let usage = step.usage.clone().unwrap_or_default();
+    [
+        number(usage.cache_read),
+        number(usage.new_input()),
+        number(usage.output),
+        credits(usage.nano_credits),
+        model_time(usage.millis),
+        tool_time,
+    ]
+}
+
+/// The columns that fit, with their sizes, and the room for the description.
+fn step_layout(values: &[[String; 6]], available: usize) -> (Vec<(usize, usize)>, usize) {
+    const DESCRIPTION: usize = 28;
+    let known = |i: usize| values.iter().any(|row| !matches!(&*row[i], "" | "?"));
+    let mut columns: Vec<(usize, usize)> = (0..STEP_COLUMNS.len())
+        .filter(|&i| known(i))
+        .map(|i| {
+            let widest = values.iter().map(|row| cell_width(&row[i])).max();
+            (i, STEP_COLUMNS[i].0.len().max(widest.unwrap_or(0)))
+        })
+        .collect();
+    loop {
+        let used: usize = columns.iter().map(|(_, size)| size + 2).sum();
+        let room = available.saturating_sub(STEP_INDENT + used);
+        let first = (0..columns.len()).min_by_key(|&at| STEP_COLUMNS[columns[at].0].1);
+        match first {
+            Some(first) if room < DESCRIPTION => columns.remove(first),
+            _ => return (columns, room.max(2)),
+        };
+    }
+}
+
+/// What a step did, in a few lines: what the model wrote, then its calls.
+fn step_text(step: &Step, tools: &[Call], width: usize) -> Vec<String> {
+    let who = if step.subagent { "Subagent: " } else { "" };
+    if !step.note.is_empty() {
+        return wrap_words(&format!("{who}{}", step.note), width);
+    }
+    let quote = |lines: &[String]| {
+        // A preview needs only the start of a long message.
+        let start: String = lines.join(" ").chars().take(2 * width + 80).collect();
+        shorten(&plain(&start), (2 * width).saturating_sub(20).max(width))
+    };
+    let mut parts = Vec::new();
+    let answer = if step.is_answer { "Final answer: " } else { "" };
+    if !step.message.is_empty() {
+        parts.push(format!("{answer}“{}”", quote(&step.message)));
+    } else if !step.reasoning.is_empty() {
+        parts.push(format!("Thinking: “{}”", quote(&step.reasoning)));
+    } else if step.is_answer {
+        parts.push("Final answer".into());
+    }
+
+    let calls: Vec<&Call> = step.calls.iter().map(|&i| &tools[i]).collect();
+    if !calls.is_empty() {
+        let mut actions = String::new();
+        let mut previous = "";
+        for (verb, target) in calls.iter().map(|call| call.action()) {
+            // Commands and searches can contain commas, so keep those apart.
+            if verb == previous && !matches!(verb, "" | "Ran" | "Searched for") {
+                actions += &format!(", {target}");
+            } else {
+                let separator = if actions.is_empty() { "" } else { " · " };
+                actions += &format!("{separator}{}", format!("{verb} {target}").trim_start());
+            }
+            previous = verb;
+        }
+        let mut counts = Vec::new();
+        if calls.len() > 1 {
+            counts.push(format!("{} tools", calls.len()));
+        }
+        let flagged = calls.iter().filter(|call| call.flagged).count();
+        let missing = calls.iter().filter(|call| call.end_line.is_none()).count();
+        for (count, label) in [(flagged, "flagged"), (missing, "unmatched")] {
+            if count > 0 {
+                counts.push(format!("{count} {label}"));
+            }
+        }
+        let counts = if counts.is_empty() {
+            String::new()
+        } else {
+            counts.join(", ") + ": "
+        };
+        parts.push(counts + &actions);
+    } else if !step.requested.is_empty() {
+        parts.push(format!(
+            "Asked for {}, with no start recorded",
+            step.requested.join(", ")
+        ));
+    }
+    if parts.is_empty() {
+        parts.push("No message or tool call recorded".into());
+    }
+    parts[0].insert_str(0, who);
+    parts
+        .iter()
+        .flat_map(|part| wrap_limited(part, width, 2))
+        .collect()
 }
 
 fn detail_footer(width: usize, action: &str, has_actions: bool, has_headings: bool) -> String {
@@ -510,6 +745,12 @@ impl Page {
     fn after(stops: &[usize], cursor: usize) -> Option<usize> {
         stops.iter().copied().find(|&stop| stop > cursor)
     }
+
+    /// The first call listed under an open step.
+    fn first_call(&self, header: usize) -> Option<usize> {
+        Page::after(&self.focus_stops, header)
+            .filter(|stop| self.enclosing.get(stop) == Some(&header))
+    }
 }
 
 impl DetailState {
@@ -533,18 +774,8 @@ impl DetailState {
                 builder.page.lines.extend(lines);
             }
         }
-        if !item.tools.is_empty() || item.child.is_some() {
-            builder.heading("Tool activity by turn");
-        }
-        if !item.turns.is_empty() {
-            builder.turns();
-        }
-        if !item.events.is_empty() {
-            builder.heading("Other recorded evidence");
-            for (line, text) in &item.events {
-                let chunks = wrap_cells(&format!("  L{line}: {text}"), builder.available.max(2));
-                builder.page.lines.extend(chunks);
-            }
+        if !item.steps.all.is_empty() || item.child.is_some() {
+            builder.timeline();
         }
         let mut page = builder.page;
         page.visible = height.saturating_sub(4).max(1);
@@ -565,17 +796,19 @@ impl DetailState {
                 Section::Conclusion => "Right conclusion",
                 Section::Metadata => "Right details",
             }
-        } else if let Some(target) = page.inspect_at.get(&self.cursor) {
-            if self.inspection == Some(*target) {
+        } else if let Some((_, target)) = page.inspect_at.get(&self.cursor) {
+            if self.inspected.contains(target) {
                 "Left collapse"
             } else {
                 "Right evidence"
             }
-        } else if let Some(turn) = page.turn_at.get(&self.cursor) {
-            if self.open_turns.contains(turn) {
+        } else if let Some((header, step)) = page.step_at.get(&self.cursor) {
+            if !self.open_steps.contains(step) {
+                "Right expand"
+            } else if page.first_call(*header).is_some() {
                 "Right first call"
             } else {
-                "Right expand"
+                "Left collapse"
             }
         } else {
             ""
@@ -635,8 +868,8 @@ impl DetailState {
             if let Some(&target) = page.inspect_at.get(&self.cursor) {
                 return self.toggle_evidence(key, target, page);
             }
-            if let Some(&turn) = page.turn_at.get(&self.cursor) {
-                return self.toggle_turn(key, turn, page);
+            if let Some(&step) = page.step_at.get(&self.cursor) {
+                return self.toggle_step(key, step, page);
             }
             return key != Key::Left;
         }
@@ -661,7 +894,6 @@ impl DetailState {
     }
 
     fn toggle_section(&mut self, key: Key, section: Section) -> bool {
-        self.inspection = None;
         let open = self.sections.contains(&section);
         if key == Key::Left && !open {
             return false;
@@ -674,14 +906,21 @@ impl DetailState {
         true
     }
 
-    fn toggle_evidence(&mut self, key: Key, target: Target, page: &Page) -> bool {
-        if key == Key::Right {
-            self.inspection = Some(target);
-        } else if self.inspection == Some(target) {
-            self.inspection = None;
-            self.cursor = target.0;
-        } else if key == Key::Enter {
-            self.inspection = Some(target);
+    /// Scroll so that what the cursor just opened has room to show.
+    fn reveal(&mut self, page: &Page) {
+        let top = self.cursor.saturating_sub(page.visible / 3);
+        self.offset = self.offset.max(top);
+    }
+
+    fn toggle_evidence(&mut self, key: Key, target: (usize, Target), page: &Page) -> bool {
+        let (start, target) = target;
+        let open = self.inspected.contains(&target);
+        if key == Key::Right || (key == Key::Enter && !open) {
+            self.inspected.insert(target);
+            self.reveal(page);
+        } else if open {
+            self.inspected.remove(&target);
+            self.cursor = start;
         } else if let Some(&owner) = page.enclosing.get(&self.cursor) {
             self.cursor = owner;
         } else {
@@ -690,17 +929,18 @@ impl DetailState {
         true
     }
 
-    fn toggle_turn(&mut self, key: Key, turn: usize, page: &Page) -> bool {
-        let header = page.turn_headers[&turn];
-        if !self.open_turns.contains(&turn) {
+    fn toggle_step(&mut self, key: Key, step: (usize, usize), page: &Page) -> bool {
+        let (header, step) = step;
+        if !self.open_steps.contains(&step) {
             if key == Key::Left {
                 return false;
             }
-            self.open_turns.insert(turn);
+            self.open_steps.insert(step);
+            self.reveal(page);
         } else if key == Key::Right {
-            self.cursor = Page::after(&page.focus_stops, header).unwrap_or(header);
+            self.cursor = page.first_call(header).unwrap_or(header);
         } else {
-            self.open_turns.remove(&turn);
+            self.open_steps.remove(&step);
             self.cursor = header;
         }
         true

@@ -14,6 +14,7 @@ pub struct Event {
     pub kind: String,
     pub data: Value,
     pub when: Option<Stamp>,
+    pub subagent: bool,
 }
 
 pub fn invalid(message: impl Into<String>) -> io::Error {
@@ -71,6 +72,8 @@ pub fn for_each_event(
         let when = event["timestamp"].as_str().and_then(Stamp::parse);
         let kind = event["type"].as_str().map(String::from);
         let data = event.take("data");
+        let logged = |id: &Value| id.as_str().is_some_and(|id| !id.is_empty());
+        let subagent = logged(&event["agentId"]) || logged(&data["parentToolCallId"]);
         let (Some(kind), data @ Value::Object(_)) = (kind, data) else {
             return Err(fail("missing or invalid type or data"));
         };
@@ -79,6 +82,7 @@ pub fn for_each_event(
             kind,
             data,
             when,
+            subagent,
         })?;
         Ok(true)
     })

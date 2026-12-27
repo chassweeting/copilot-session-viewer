@@ -286,6 +286,158 @@ fn denied_calls_do_not_expose_the_raw_error() {
     ])[0];
     assert_eq!(input.tools[0].fields()[3], "Permission required");
     assert!(!input.tools[0].diagnostic.contains("private detail"));
+    assert!(input.tools[0].result.is_empty());
+}
+
+/// A model request that read 900 of its 1,000 input tokens from the cache.
+fn request(id: &str, second: usize) -> String {
+    let data = format!(
+        r#""usage":{{"accounting":{{"usageId":"{id}"}},"model":"m","inputTokens":1000,"outputTokens":20,"cacheReadTokens":900,"reasoningTokens":7,"duration":1500,"copilotUsage":{{"totalNanoAiu":2500000000}}}}"#
+    );
+    event("session.usage_record", second, &data)
+}
+
+fn message(id: &str, second: usize, rest: &str) -> String {
+    let data = format!(r#""apiCallId":"{id}",{rest}"#);
+    event("assistant.message", second, &data)
+}
+
+fn timeline_log() -> [String; 9] {
+    [
+        event("user.message", 0, r#""content":"Go""#),
+        event("assistant.turn_start", 1, ""),
+        request("one", 2),
+        message("one", 3, r#""content":"I will **fix** the parser.""#),
+        message(
+            "one",
+            3,
+            r#""content":"","toolRequests":[{"toolCallId":"a","name":"bash"},{"toolCallId":"b","name":"apply_patch"}]"#,
+        ),
+        call(
+            "a",
+            4,
+            "bash",
+            r#""command":"cd /work && make check""#,
+            r#""success":true,"result":{"content":"all good\n<exited with exit code 0>"}"#,
+        ),
+        event(
+            "tool.execution_start",
+            6,
+            r#""toolName":"apply_patch","toolCallId":"b","arguments":"*** Begin Patch\n*** Update File: src/a.rs\n*** Add File: src/b.rs\n""#,
+        ),
+        event(
+            "tool.execution_complete",
+            9,
+            r#""toolCallId":"b","success":true,"result":{"content":"Done"}"#,
+        ),
+        request("two", 10) + &message("two", 11, r#""phase":"final_answer","content":"Fixed.""#),
+    ]
+}
+
+/// The line of a frame that contains `text`, with single spaces.
+fn line_with(frame: &str, text: &str) -> String {
+    let line = frame.lines().find(|line| line.contains(text));
+    let words = line.unwrap_or_else(|| panic!("no {text:?} in:\n{frame}"));
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn timeline_shows_what_each_request_did_and_used() {
+    use Key::*;
+    let dir = TempDir::new();
+    let path = dir.session("log", &timeline_log());
+    let keys = [
+        Enter,
+        Tab,
+        Right,
+        Right,
+        Right,
+        Left,
+        Left,
+        Left,
+        Char('b'),
+        Char('q'),
+    ];
+    let mut script = Script::new((60, 150), &keys);
+    script.browse(&path);
+    let page = &script.frames[1];
+    assert!(page.contains("2 requests · 5.0 credits · model 3.0s"));
+    assert!(page.contains("From cache: 1,800 (90.0%)"));
+    assert_eq!(
+        line_with(page, "I will fix"),
+        "▸ 1 “I will fix the parser.” 900 100 20 2.5 1.5s 5.0s"
+    );
+    assert!(page.contains("2 tools: Ran make check · Edited src/a.rs, src/b.rs"));
+    assert_eq!(
+        line_with(page, "Final answer:"),
+        "▸ 2 Final answer: “Fixed.” 900 100 20 2.5 1.5s"
+    );
+
+    let opened = &script.frames[3];
+    assert!(opened.contains("I will **fix** the parser."));
+    assert!(opened.contains("7 reasoning tokens, not readable in the log"));
+    assert!(!opened.contains("all good"));
+    let inspected = &script.frames[5];
+    assert!(inspected.contains("cd /work && make check"));
+    assert!(inspected.contains("all good"));
+    assert_eq!(&script.frames[2], &script.frames[8]);
+}
+
+#[test]
+fn narrow_timeline_drops_columns_before_the_description() {
+    use Key::*;
+    let dir = TempDir::new();
+    let path = dir.session("log", &timeline_log());
+    for (width, titles) in [
+        (70, "# Did Cached New in Model Tools"),
+        (52, "# Did Cached"),
+        (34, "# Did"),
+    ] {
+        let mut script = Script::new((70, width), &[Enter, Char('b'), Char('q')]);
+        script.browse(&path);
+        assert_eq!(line_with(&script.frames[1], "# "), titles);
+        assert!(script.frames[1].contains("Final answer:"));
+    }
+}
+
+#[test]
+fn a_message_joins_only_the_usage_record_with_its_request_id() {
+    let asks = r#""content":"First","toolRequests":[{"toolCallId":"a","name":"view"}]"#;
+    let input = &parse(&[
+        event("user.message", 0, r#""content":"Go""#),
+        event("assistant.turn_start", 1, ""),
+        message("one", 2, asks),
+        event("assistant.message", 3, r#""content":"No request ID""#),
+        request("one", 4),
+        call("a", 5, "view", r#""path":"a""#, r#""success":true"#),
+    ])[0];
+    let steps = &input.steps.all;
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].message, ["First"]);
+    assert_eq!(steps[0].usage.as_ref().unwrap().new_input(), Some(100));
+    assert_eq!(steps[0].calls, [0]);
+    assert_eq!(steps[1].message, ["No request ID"]);
+    assert!(steps[1].usage.is_none());
+}
+
+#[test]
+fn timeline_groups_calls_that_no_request_claims() {
+    let done = r#""success":true"#;
+    let input = &parse(&[
+        event("user.message", 0, r#""content":"Go""#),
+        event("assistant.turn_start", 1, ""),
+        message("old", 2, r#""content":"Looking""#),
+        call("a", 3, "view", r#""path":"a""#, done),
+        call("b", 5, "view", r#""path":"b""#, done),
+        event("abort", 8, ""),
+    ])[0];
+    let steps = &input.steps.all;
+    assert_eq!(steps.len(), 3);
+    assert!(steps[0].is_request && steps[0].usage.is_none());
+    assert_eq!(steps[1].calls, [0, 1]);
+    assert_eq!(steps[1].tool_time(&input.tools), Some(3.0));
+    assert_eq!(steps[2].note, "Interrupted");
+    assert_eq!(input.total(|u| u.input), None);
 }
 
 #[test]
@@ -302,8 +454,8 @@ fn drills_from_an_input_into_its_child_session() {
     assert!(frames[1].contains("└─ check (12345678)"));
     assert!(frames[3].starts_with("Implement › check (12345678)"));
     assert!(frames[3].contains("› ▸ Child reported: No blockers."));
-    assert!(!frames[3].contains("Final detail."));
-    assert!(frames[4].contains("Final detail."));
+    assert!(!frames[3].contains("Recorded at L"));
+    assert!(frames[4].contains("Recorded at L"));
     assert_eq!(frames[3], frames[5]);
 }
 
