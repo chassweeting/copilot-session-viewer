@@ -7,6 +7,9 @@ use crate::event::{Event, elapsed};
 use crate::json::Value;
 use crate::text::{log_lines, safe_value};
 
+/// The note for a recorded abort.
+pub const INTERRUPTED: &str = "Interrupted";
+
 #[derive(Clone, Debug, Default)]
 pub struct Usage {
     /// All input tokens, including those read from the cache.

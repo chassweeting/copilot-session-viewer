@@ -314,6 +314,11 @@ pub fn shorten(text: &str, width: usize) -> String {
     line.concat().into_iter().collect()
 }
 
+/// A rough token count for text that the log does not count.
+pub fn estimated_tokens(text: &str) -> u64 {
+    char_len(text).div_ceil(4) as u64
+}
+
 pub fn number(value: Option<u64>) -> String {
     let Some(value) = value else {
         return "?".into();

@@ -6,7 +6,9 @@ use std::os::fd::AsFd;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::screen::{Attr, BOLD, CYAN, Cell, DIM, Key, REVERSE, Terminal, YELLOW};
+use crate::screen::{
+    Attr, BLUE, BOLD, CYAN, Cell, DIM, GREEN, Key, MAGENTA, REVERSE, Terminal, YELLOW,
+};
 use crate::sys;
 
 /// How often to look for a resize while waiting for a key.
@@ -106,6 +108,9 @@ fn sgr(attr: Attr) -> String {
         (REVERSE, ";7"),
         (YELLOW, ";33"),
         (CYAN, ";36"),
+        (BLUE, ";34"),
+        (MAGENTA, ";35"),
+        (GREEN, ";32"),
     ] {
         if attr & flag != 0 {
             code.push_str(value);

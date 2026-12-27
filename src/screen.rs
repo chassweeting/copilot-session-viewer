@@ -11,6 +11,9 @@ pub const BOLD: Attr = 2;
 pub const DIM: Attr = 4;
 pub const CYAN: Attr = 8;
 pub const YELLOW: Attr = 16;
+pub const BLUE: Attr = 32;
+pub const MAGENTA: Attr = 64;
+pub const GREEN: Attr = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {

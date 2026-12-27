@@ -9,8 +9,8 @@ use crate::call::{Call, CallContext, match_rechecks, parse_args, shell_id};
 use crate::event::{Event, Signature, elapsed, for_each_event, invalid, signature, user_text};
 use crate::json::Value;
 use crate::shell::{Launch, Launches};
-use crate::step::{Steps, Usage, is_final};
-use crate::text::{safe_text, safe_value, seconds, split_lines};
+use crate::step::{INTERRUPTED, Steps, Usage, is_final};
+use crate::text::{estimated_tokens, safe_text, safe_value, seconds, split_lines};
 use crate::time::Stamp;
 
 /// Details that only a linked child session has.
@@ -34,6 +34,8 @@ pub struct Input {
     pub skills: Vec<String>,
     pub tools: Vec<Call>,
     pub steps: Steps,
+    /// Estimated from the length of the message.
+    pub prompt_tokens: u64,
     pub warnings: BTreeSet<String>,
     pub children: Vec<Launch>,
     pub last: Option<Stamp>,
@@ -180,6 +182,7 @@ impl Reader {
             text,
             quoted_text: event.data["content"].as_str().unwrap_or("").into(),
             start: event.when,
+            prompt_tokens: estimated_tokens(event.data["content"].as_str().unwrap_or("")),
             ..Input::default()
         };
         if event.when.is_none() {
@@ -377,7 +380,7 @@ impl Reader {
                     item.end = None;
                 }
                 item.warn("An abort was recorded.");
-                item.steps.add_note(event, "Interrupted".into());
+                item.steps.add_note(event, INTERRUPTED.into());
             }
             _ => {}
         }

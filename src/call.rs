@@ -3,12 +3,14 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use crate::ending::{Verification, verifications};
 use crate::event::elapsed;
 use crate::json::{self, Value};
 use crate::pattern::re;
 use crate::shell::{Check, Checker, check_scopes};
 use crate::text::{
-    casefold, file_name, log_lines, parent_name, safe_text, safe_value, seconds, split_lines,
+    casefold, estimated_tokens, file_name, log_lines, parent_name, safe_text, safe_value, seconds,
+    split_lines,
 };
 use crate::time::Stamp;
 
@@ -41,6 +43,12 @@ pub struct Call {
     pub end_line: Option<usize>,
     pub elapsed: Option<f64>,
     pub outcome: String,
+    pub exit: Option<i64>,
+    pub verifications: Vec<Verification>,
+    /// Estimated from the length of the arguments.
+    pub argument_tokens: u64,
+    /// As recorded, or estimated from the length of the result.
+    pub result_tokens: u64,
     pub flagged: bool,
     checks: Vec<Check>,
     cwd: String,
@@ -215,11 +223,12 @@ impl Call {
             ..Call::default()
         };
         match name.as_str() {
-            "bash" if !has_shell_id(&args) => {
-                call.checks = args["command"]
-                    .as_str()
-                    .map(check_scopes)
-                    .unwrap_or_default();
+            "bash" => {
+                let command = args["command"].as_str().unwrap_or("");
+                call.verifications = verifications(command);
+                if !has_shell_id(&args) {
+                    call.checks = check_scopes(command);
+                }
             }
             "skill" => call.skill = safe_value(&args["skill"]),
             "view" => {
@@ -257,6 +266,10 @@ impl Call {
             None => "tool outcome unknown",
         }
         .into();
+        self.exit = data["shellExecution"]["exitCode"].as_i64();
+        self.result_tokens = data["toolTelemetry"]["metrics"]["result_token_count"]
+            .as_u64()
+            .unwrap_or_else(|| estimated_tokens(output));
         let error = &data["error"];
         let message = safe_value(if error.is_object() {
             &error["message"]
@@ -317,6 +330,7 @@ impl Call {
             return;
         };
         self.outcome += &format!(", exit {}", &status[1]);
+        self.exit = self.exit.or(status[1].parse().ok());
         self.flagged |= &status[1] != "0";
         for check in &self.checks {
             let checker = check.checker;
@@ -432,6 +446,11 @@ impl Call {
             .next()
             .map(|first| first.to_uppercase().chain(chars).collect())
             .unwrap_or_default()
+    }
+
+    /// Whether the tool itself worked, whatever its command reported.
+    pub fn succeeded(&self) -> bool {
+        self.outcome.starts_with("tool completed")
     }
 
     pub fn exit_code(&self) -> Option<&str> {

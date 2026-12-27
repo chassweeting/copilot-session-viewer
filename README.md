@@ -7,7 +7,9 @@ and warnings. It is read-only. It never runs logged commands, changes logs or se
 
 ![Inputs in one session, with child reviews, a warning, token counts and elapsed times](docs/images/session.png)
 
-![What the model did for one input: each request with its cached and new tokens, credits and times](docs/images/timeline.png)
+![How one input ended: the answer, the files edited, and tests that ran before the last edit](docs/images/ending.png)
+
+![What the model did for one input: a coloured strip of its thinking, messages, tool calls and results, then each request with its tokens, credits and times](docs/images/timeline.png)
 
 It runs on macOS and 64-bit Linux; only macOS has been tested.
 
@@ -91,11 +93,32 @@ Views refresh every two seconds.
 - **Child sessions** are linked when a session runs `copilot -p …` and the log shows the child's session ID. More commands
   may follow the prompt if the output has exactly one child session ID. Other ways of starting a session are not guessed.
 
+### How it ended
+
+An input's page says whether it got a final answer, was marked complete by the model, was interrupted, or stopped
+without any of these. Some models never mark their final answer, so the page then shows the last message and says so.
+Below that is what the log shows about the result:
+
+- **Edited** lists files changed with the editing tools. Changes made by shell commands aren't detected.
+- **Tests**, **Types**, **Lint**, **Formatting**, **Build** and **Other checks** show the last run of each kind of check,
+  recognised from the command. `passed` and `failed` appear only when the exit code shows how that check went. The result
+  is `unclear` for commands such as `cargo test | tail`, where the exit code is from `tail`.
+- **Files were edited afterwards** means that the check ran before the last edit, so it may not cover the final version.
+- **Next input** is often the best clue to whether the answer was right.
+
+None of this proves that an answer is correct.
+
 ### What the model did
 
 Open an input or child session to see each request the model made, in order. A row quotes what the model wrote, then
 lists the tools it called. Expand a row to read the whole message, then a tool call to see its command and result. Long
 commands and results are cut to their first and last ten lines, and very long lines are shortened.
+
+The coloured strip shows the order of the work: your input, then the model's thinking and messages, its tool calls and
+their results. It stays at the top as you scroll if the terminal has at least 30 rows, and highlights the number of the
+selected request. Wider blocks mean more tokens, not more time, so a long wait takes no extra room. Widths are square
+roots, to keep small steps visible. Thinking and result sizes come from the log where it records them; the others are
+estimated from the length of the text.
 
 | Column | Meaning |
 |---|---|

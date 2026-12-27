@@ -821,3 +821,177 @@ fn text_fits_by_cell_and_breaks_at_words_and_hyphens() {
     assert_eq!(wrap_words("日e\u{301}本", 1), ["日", "e\u{301}", "本"]);
     assert_eq!(shorten("日本語 日本語 abc", 10), "日本語…");
 }
+
+#[test]
+fn a_check_passes_only_when_the_exit_code_is_its_own() {
+    use crate::ending::verifications;
+    let found = |command: &str| {
+        let checks = verifications(command).into_iter().map(|check| {
+            let certain = match (check.exit.success, check.exit.failure) {
+                (true, true) => "",
+                (true, false) => " if zero",
+                _ => " unclear",
+            };
+            format!("{}{certain}", check.kind)
+        });
+        checks.collect::<Vec<_>>().join(", ")
+    };
+    for (command, expected) in [
+        ("cd app && cargo test --quiet 2>&1", "Tests"),
+        ("cargo test 2>&1 | tail -5", "Tests unclear"),
+        ("set -o pipefail; cargo test | tail", "Tests"),
+        ("cargo test | tail; set -o pipefail", "Tests unclear"),
+        ("pytest; echo done", "Tests unclear"),
+        ("pytest &", "Tests unclear"),
+        ("set -e\npytest\necho done", "Tests"),
+        ("pytest; set -e", "Tests unclear"),
+        ("set -e; set +e; pytest; echo", "Tests unclear"),
+        ("set -e; pytest && echo ok; echo", "Tests unclear"),
+        ("set -e; cd app && pytest; echo", "Tests unclear"),
+        ("pytest || true", "Tests unclear"),
+        ("true || pytest", "Tests unclear"),
+        ("(cd app && pytest)", "Tests"),
+        ("(set -e); pytest; echo", "Tests unclear"),
+        ("true || (cd app && pytest)", "Tests unclear"),
+        ("echo $(cd app && pytest)", "Tests unclear"),
+        ("set -e\nif x; then\npytest\nfi", "Tests unclear"),
+        ("test -d app || exit 0; pytest", "Tests unclear"),
+        ("test -d app || exit 1; pytest", "Tests if zero"),
+        ("false && set -e; pytest; echo", "Tests unclear"),
+        ("pytest - <<EOF\nx\nEOF\ntrue", "Tests unclear"),
+        (
+            "A=1 .venv/bin/python -m pytest -q && ruff check .",
+            "Tests if zero, Lint if zero",
+        ),
+        (
+            "pnpm --filter @a/b run typecheck && pnpm exec prettier --check x",
+            "Types if zero, Formatting if zero",
+        ),
+        ("make -C tests lint", "Lint"),
+        ("./host-check.sh", "Other checks"),
+        ("scripts/build-latest.sh", "Build"),
+        ("grep -r pytest . && test -f 'a; pytest'", ""),
+        ("cat > x <<EOF\npytest\nEOF", ""),
+        ("pytest --version", ""),
+    ] {
+        assert_eq!(found(command), expected, "{command}");
+    }
+}
+
+/// The part of the first detail page that says how the input ended.
+fn ending(events: &[String]) -> String {
+    let dir = TempDir::new();
+    let path = dir.session("log", events);
+    let mut script = Script::new((60, 120), &[Key::Enter, Key::Char('b'), Key::Char('q')]);
+    script.browse(&path);
+    let page = script.frames[1].split("HOW IT ENDED").nth(1).unwrap();
+    page.split("\n\n").next().unwrap().into()
+}
+
+#[test]
+fn ending_shows_the_answer_checks_and_later_edits() {
+    let done = r#""success":true,"result":{"content":"ok"},"shellExecution":{"exitCode":0}"#;
+    let failed = r#""success":true,"result":{"content":"no"},"shellExecution":{"exitCode":1}"#;
+    let edited = r#""success":true,"result":{"content":"ok"}"#;
+    let page = ending(&[
+        event("user.message", 0, r#""interactionId":"i","content":"Go""#),
+        event("assistant.turn_start", 1, r#""interactionId":"i""#),
+        call("a", 2, "bash", r#""command":"pytest""#, failed),
+        call("b", 3, "bash", r#""command":"pytest""#, done),
+        call("c", 4, "edit", r#""path":"/w/a.rs""#, edited),
+        call("d", 5, "bash", r#""command":"mypy ." "#, failed),
+        call("e", 6, "bash", r#""command":"ruff check . | tail" "#, done),
+        request("two", 7) + &message("two", 8, r#""phase":"final_answer","content":"Fixed.""#),
+        event("user.message", 20, r#""content":"Still broken""#),
+    ]);
+    assert_eq!(
+        line_with(&page, "Final"),
+        "Final answer after 1 request and 8.0s"
+    );
+    assert_eq!(line_with(&page, "Answer "), "Answer Fixed.");
+    assert_eq!(line_with(&page, "Edited"), "Edited 1: /w/a.rs");
+    assert_eq!(
+        line_with(&page, "Tests"),
+        "Tests passed, last of 2 runs. Files were edited afterwards"
+    );
+    assert_eq!(line_with(&page, "Types"), "Types failed (exit code 1)");
+    assert_eq!(
+        line_with(&page, "Lint"),
+        "Lint result unclear from the exit code"
+    );
+    assert_eq!(line_with(&page, "Next input"), "Next input “Still broken”");
+}
+
+#[test]
+fn ending_separates_interrupted_unmarked_and_missing_answers() {
+    let start = || {
+        vec![
+            event("user.message", 0, r#""interactionId":"i","content":"Go""#),
+            event("assistant.turn_start", 1, r#""interactionId":"i""#),
+        ]
+    };
+    let with = |events: [String; 2]| ending(&[start(), events.to_vec()].concat());
+    let said = |text: &str| request("one", 2) + &message("one", 3, text);
+
+    let page = with([
+        said(r#""content":"Looking.""#),
+        event("abort", 5, r#""reason":"user_initiated""#),
+    ]);
+    assert!(
+        page.contains("× Interrupted after 1 request and 5.0s"),
+        "{page}"
+    );
+    assert!(line_with(&page, "Last step").contains("Looking."));
+
+    let page = with([said(r#""content":"All done.""#), String::new()]);
+    assert!(page.contains("Last message after 1 request, not marked as a final answer"));
+
+    let result = r#""success":true,"result":{"content":"ok"}"#;
+    let marked = call("a", 3, "task_complete", r#""summary":"Done""#, result);
+    let page = with([request("one", 2), marked]);
+    assert!(page.contains("marked the task complete"), "{page}");
+
+    let asked = r#""content":"Running.","toolRequests":[{"toolCallId":"a","name":"bash"}]"#;
+    let page = with([said(asked), String::new()]);
+    assert!(page.contains("? No final answer recorded. The session may still be running."));
+}
+
+#[test]
+fn strip_sizes_blocks_by_tokens_and_follows_the_selected_request() {
+    use crate::strip::strip;
+    let mut events = vec![
+        event("user.message", 0, r#""content":"Go""#),
+        event("assistant.turn_start", 1, ""),
+    ];
+    for n in 1..=60 {
+        let tokens = if n == 1 { 9000 } else { 100 };
+        let ask =
+            format!(r#""content":"Hm","toolRequests":[{{"toolCallId":"{n}","name":"bash"}}]"#);
+        events.push(request(&n.to_string(), n) + &message(&n.to_string(), n, &ask));
+        events.push(call(
+            &n.to_string(),
+            n,
+            "bash",
+            r#""command":"ls""#,
+            &format!(
+                r#""success":{},"result":{{"content":"x"}},"toolTelemetry":{{"metrics":{{"result_token_count":{tokens}}}}}"#,
+                n != 1
+            ),
+        ));
+    }
+    let inputs = parse(&events);
+    let lines = |current| strip(&inputs[0], current, 100).unwrap();
+    let first = lines(None);
+    let results = first[4].0.split_whitespace().nth(1).unwrap();
+    assert!(results.chars().count() > 2, "{results}");
+    assert!(first[3].0.contains('!'));
+    assert!(first[5].0.ends_with('›'));
+    assert!(!first[5].0.contains("60"));
+
+    let last = lines(Some(59));
+    assert!(last[5].0.starts_with("more ‹") && last[5].0.contains("60"));
+    for (line, _) in first.iter().chain(&last) {
+        assert!(crate::text::cell_width(line) <= 100);
+    }
+    assert!(strip(&inputs[0], None, 40).is_none());
+}

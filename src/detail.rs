@@ -4,11 +4,13 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use crate::call::Call;
+use crate::ending::{Outcome, checked, edited_files, outcome};
 use crate::event::{elapsed, iso_format};
 use crate::pattern::re;
 use crate::screen::{Attr, BOLD, DIM, Key, REVERSE, Screen, YELLOW};
 use crate::session::{Child, Input, session_elapsed};
 use crate::step::Step;
+use crate::strip::strip;
 use crate::table::{CallLayout, call_layout, call_rows, footer};
 use crate::text::{
     cell_width, column_with, expand_tabs, file_name, number, parent_name, safe_display, seconds,
@@ -73,12 +75,21 @@ pub struct Page {
     warning_rows: HashSet<usize>,
     /// Column and length of dimmed text.
     muted: HashMap<usize, Vec<(usize, usize)>>,
+    /// Column, length and style of other coloured text.
+    styled: HashMap<usize, Vec<(usize, usize, Attr)>>,
+    /// Rows of the strip, which stay in view while the timeline scrolls.
+    strip: Range<usize>,
+    pinned: bool,
     visible: usize,
 }
+
+/// A terminal needs this many rows before the strip can stay in view.
+const PIN_HEIGHT: usize = 30;
 
 struct Builder<'a> {
     page: Page,
     item: &'a Input,
+    next_input: Option<&'a Input>,
     state: &'a DetailState,
     available: usize,
 }
@@ -374,6 +385,8 @@ impl Builder<'_> {
                 self.enclose(owner + 1..self.next(), owner);
             }
         }
+        self.ending();
+        self.push("");
         self.warnings();
         self.push(format!(
             "{} tool calls · {} flagged · {} unmatched",
@@ -404,6 +417,7 @@ impl Builder<'_> {
                 self.push(format!("│ {chunk}"));
             }
         }
+        self.ending();
         self.push("");
         self.warnings();
         if !item.tools.is_empty() {
@@ -415,6 +429,111 @@ impl Builder<'_> {
             }
             let lines = wrap_words(&line, self.available);
             self.page.lines.extend(lines);
+        }
+    }
+
+    /// How the input ended, then evidence about its result. The log cannot show
+    /// that an answer is right, so this never says so.
+    fn ending(&mut self) {
+        let item = self.item;
+        if item.steps.all.is_empty() {
+            return;
+        }
+        self.heading("How it ended");
+        let mut numbers = Vec::new();
+        let mut count = 0;
+        for step in &item.steps.all {
+            count += usize::from(step.is_request);
+            numbers.push(count);
+        }
+        let plural = if count == 1 { "" } else { "s" };
+        let after = |end| {
+            let time = match elapsed(item.start, end) {
+                Some(time) => format!(" and {}", seconds(Some(time))),
+                None => String::new(),
+            };
+            format!("after {count} request{plural}{time}")
+        };
+        let outcome = outcome(item);
+        let summary = match outcome {
+            Outcome::Answered => format!("Final answer {}", after(item.end)),
+            Outcome::MarkedComplete => {
+                format!("The model marked the task complete {}", after(item.end))
+            }
+            Outcome::Interrupted => {
+                self.page.warning_rows.insert(self.next());
+                format!("× Interrupted {}", after(item.abort_time))
+            }
+            Outcome::Message => format!(
+                "Last message {}, not marked as a final answer",
+                after(item.end)
+            ),
+            Outcome::Unknown if self.next_input.is_some() || item.child.is_some() => {
+                "? No final answer recorded".into()
+            }
+            Outcome::Unknown => {
+                "? No final answer recorded. The session may still be running.".into()
+            }
+        };
+        self.wrap(&summary);
+
+        let steps = &item.steps.all;
+        let last = match outcome {
+            Outcome::Answered => steps.iter().rfind(|step| step.is_answer),
+            Outcome::Message => steps.iter().rfind(|step| step.is_request),
+            _ => steps.iter().rfind(|step| step.note.is_empty()),
+        };
+        let mut facts: Vec<(&str, String)> = Vec::new();
+        match (outcome, last) {
+            // The page of a child session starts with its statement.
+            (Outcome::Answered | Outcome::Message, _) if item.child.is_some() => {}
+            (Outcome::Answered | Outcome::Message, Some(step)) => {
+                facts.push(("Answer", plain(&step.message.join(" "))));
+            }
+            (Outcome::Interrupted | Outcome::Unknown, Some(step)) => {
+                let text = step_text(step, &item.tools, 2 * self.available).join(" · ");
+                facts.push(("Last step", text));
+            }
+            _ => {}
+        }
+        let files = edited_files(item);
+        if !files.is_empty() {
+            facts.push(("Edited", format!("{}: {}", files.len(), files.join(", "))));
+        }
+        let checks = checked(item);
+        for check in &checks {
+            let mut text = check.result.clone();
+            if numbers[check.step] > 0 {
+                text += &format!(", request {}", numbers[check.step]);
+            }
+            if check.runs > 1 {
+                text += &format!(", last of {} runs", check.runs);
+            }
+            if check.stale {
+                text += ". Files were edited afterwards";
+            }
+            facts.push((check.kind, text));
+        }
+        if checks.is_empty() && !files.is_empty() {
+            facts.push(("Checks", "none recognised".into()));
+        }
+        if let Some(next) = self.next_input {
+            facts.push(("Next input", format!("“{}”", next.text)));
+        }
+        const LABEL: usize = 14;
+        let room = self.available.saturating_sub(LABEL).max(2);
+        for (label, text) in facts {
+            if text.is_empty() {
+                continue;
+            }
+            // A preview needs only the start of a long answer.
+            let text: String = text.chars().take(4 * room).collect();
+            for (i, line) in wrap_limited(&text, room, 2).iter().enumerate() {
+                let row = self.next();
+                let label = if i == 0 { label } else { "" };
+                self.push(column_with(label, LABEL, false, "~") + line);
+                self.page.muted.insert(row, vec![(0, LABEL)]);
+            }
         }
     }
 
@@ -439,6 +558,23 @@ impl Builder<'_> {
             return;
         }
         self.wrap(&totals.join(" · "));
+        if let Some(lines) = strip(item, None, self.available) {
+            let row = self.next();
+            self.wrap(
+                "Wider blocks mean more tokens, on a compressed scale. ! marks a tool warning.",
+            );
+            for row in row..self.next() {
+                self.page
+                    .muted
+                    .insert(row, vec![(0, cell_width(&self.page.lines[row]))]);
+            }
+            let start = self.next();
+            self.page.strip = start..start + lines.len();
+            self.page
+                .lines
+                .extend(lines.into_iter().map(|(line, _)| line));
+            self.push("");
+        }
 
         let values: Vec<[String; 6]> = item
             .steps
@@ -755,10 +891,17 @@ impl Page {
 
 impl DetailState {
     /// Lay out the page and keep the cursor on screen.
-    pub fn build(&mut self, item: &Input, width: usize, height: usize) -> Page {
+    pub fn build(
+        &mut self,
+        item: &Input,
+        next_input: Option<&Input>,
+        width: usize,
+        height: usize,
+    ) -> Page {
         let mut builder = Builder {
             page: Page::default(),
             item,
+            next_input,
             state: self,
             available: width.saturating_sub(3).max(1),
         };
@@ -777,15 +920,34 @@ impl DetailState {
         if !item.steps.all.is_empty() || item.child.is_some() {
             builder.timeline();
         }
+        let available = builder.available;
         let mut page = builder.page;
         page.visible = height.saturating_sub(4).max(1);
-        let count = page.lines.len();
-        self.cursor = self.cursor.min(count - 1);
-        self.offset = self
-            .offset
-            .max((self.cursor + 1).saturating_sub(page.visible))
-            .min(self.cursor)
-            .min(count.saturating_sub(page.visible));
+        self.cursor = self.cursor.min(page.lines.len() - 1);
+        self.scroll(&page);
+        if !page.strip.is_empty() {
+            page.pinned = height >= PIN_HEIGHT && self.offset > page.strip.start;
+            if page.pinned {
+                page.visible -= page.strip.len();
+                self.scroll(&page);
+            }
+            let mut row = self.cursor;
+            while !page.step_at.contains_key(&row)
+                && let Some(&owner) = page.enclosing.get(&row)
+            {
+                row = owner;
+            }
+            let line = page.step_at.get(&row).map(|(_, line)| *line);
+            let steps = &item.steps.all;
+            let current = line.and_then(|line| steps.iter().position(|step| step.line == line));
+            let rows = page.strip.clone();
+            for (row, (line, spans)) in
+                rows.zip(strip(item, current, available).into_iter().flatten())
+            {
+                page.lines[row] = line;
+                page.styled.insert(row, spans);
+            }
+        }
         page
     }
 
@@ -816,12 +978,26 @@ impl DetailState {
     }
 
     /// Draw the page below the breadcrumb; returns the footer hint.
+    /// Move the view as little as possible to keep the cursor in it.
+    fn scroll(&mut self, page: &Page) {
+        self.offset = self
+            .offset
+            .max((self.cursor + 1).saturating_sub(page.visible))
+            .min(self.cursor)
+            .min(page.lines.len().saturating_sub(page.visible));
+    }
+
     pub fn draw(&self, page: &Page, screen: &mut Screen) -> String {
         let action = self.action(page);
         let available = screen.width.saturating_sub(3).max(1);
-        let shown = page.lines.iter().enumerate();
-        for (index, line) in shown.skip(self.offset).take(page.visible) {
-            let y = index - self.offset + 2;
+        let pinned = if page.pinned {
+            page.strip.clone()
+        } else {
+            0..0
+        };
+        let shown = self.offset..page.lines.len().min(self.offset + page.visible);
+        for (y, index) in pinned.chain(shown).enumerate() {
+            let (y, line) = (y + 2, &page.lines[index]);
             let current = index == self.cursor;
             let attr: Attr = if current && !action.is_empty() {
                 REVERSE
@@ -836,6 +1012,9 @@ impl DetailState {
                         screen.style(y, x + 2, size, DIM);
                     }
                 }
+            }
+            for &(x, size, style) in page.styled.get(&index).into_iter().flatten() {
+                screen.style(y, x + 2, size, style);
             }
             if page.warning_rows.contains(&index) && screen.width > 3 {
                 screen.style(y, 2, 1, attr | YELLOW | BOLD);

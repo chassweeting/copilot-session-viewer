@@ -102,6 +102,16 @@ impl Browser<'_> {
         rows
     }
 
+    /// The input that followed this one in the log.
+    fn next_input(&self, row: &Row) -> Option<Rc<Input>> {
+        row.number?;
+        let inputs = &self.snapshot.inputs;
+        inputs
+            .iter()
+            .find(|item| item.line > row.item.line)
+            .cloned()
+    }
+
     fn draw_table(&mut self, screen: &mut Screen, rows: &[Row]) {
         let (height, width) = (screen.height, screen.width);
         let count = rows.iter().filter(|row| row.number.is_some()).count();
@@ -315,7 +325,8 @@ pub fn browse(
         screen.erase()?;
         let mut page = None;
         if let (Some(state), Some(row)) = (&mut detail, rows.get(browser.selected)) {
-            let built = state.build(&row.item, screen.width, screen.height);
+            let next = browser.next_input(row);
+            let built = state.build(&row.item, next.as_deref(), screen.width, screen.height);
             let mut route = browser.route.clone();
             route.push(match row.number {
                 Some(n) => format!("Input {n}: {}", row.item.text),
