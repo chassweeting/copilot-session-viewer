@@ -51,7 +51,7 @@ HOME="$PWD/demo" copilot-sessions
 
 | Key | Session picker | Session or detail view |
 |---|---|---|
-| `↑` / `↓` or `j` / `k` | Move | Move |
+| `↑` / `↓` or `j` / `k` | Move | Move; in details, to the previous or next request, tool call or section |
 | `PgUp` / `PgDn` | Move a page | Move a page in details |
 | `Enter` | Open session | Open input details; expand or collapse a row or section |
 | `→` / `←` | `→` expands a parent, then opens it; `←` collapses it | The same for inputs with children; otherwise go deeper or back |
@@ -65,6 +65,8 @@ HOME="$PWD/demo" copilot-sessions
 The `/` filter applies as you type, and `↑` / `↓` still move through the matches. `Enter` keeps the filter and returns
 to the list; `Esc` cancels, restoring the previous filter and selection. Pressing `/` again edits the current filter;
 delete all its text to clear it.
+
+In details, `↑` / `↓` scroll by up to half a page when the text before the next item is too long to show at once.
 
 Views refresh every two seconds.
 

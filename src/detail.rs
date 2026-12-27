@@ -940,7 +940,7 @@ fn detail_footer(width: usize, action: &str, has_actions: bool, has_headings: bo
         &[
             back,
             action,
-            "Up/down scroll",
+            "Up/down move",
             if has_actions {
                 "Tab/Shift+Tab actions"
             } else {
@@ -962,6 +962,21 @@ impl Page {
 
     fn after(stops: &[usize], cursor: usize) -> Option<usize> {
         stops.iter().copied().find(|&stop| stop > cursor)
+    }
+
+    /// The last row of the step or call that `row` describes, without its details.
+    fn item_end(&self, row: usize) -> usize {
+        let item = |row| {
+            let step = self.step_at.get(&row).map(|&(start, _)| start);
+            step.or(self.inspect_at.get(&row).map(|&(start, _)| start))
+        };
+        match item(row) {
+            None => row,
+            start => (row..)
+                .take_while(|&row| item(row) == start)
+                .last()
+                .unwrap_or(row),
+        }
     }
 
     /// The first call listed under an open step.
@@ -1074,11 +1089,12 @@ impl DetailState {
         }
     }
 
-    /// Move the view as little as possible to keep the cursor in it.
+    /// Move the view as little as possible to show the item at the cursor.
     fn scroll(&mut self, page: &Page) {
+        let end = page.item_end(self.cursor);
         self.offset = self
             .offset
-            .max((self.cursor + 1).saturating_sub(page.visible))
+            .max((end + 1).saturating_sub(page.visible))
             .min(self.cursor)
             .min(page.lines.len().saturating_sub(page.visible));
     }
@@ -1151,6 +1167,7 @@ impl DetailState {
         }
         let (cursor, last) = (self.cursor, page.lines.len() - 1);
         let (focus, headings) = (&page.focus_stops, &page.heading_stops);
+        let half = (page.visible / 2).max(1);
         self.cursor = match key {
             Key::Char('[') | Key::ShiftUp => Page::before(headings, cursor).unwrap_or(cursor),
             Key::Char(']') | Key::ShiftDown => Page::after(headings, cursor).unwrap_or(cursor),
@@ -1160,8 +1177,17 @@ impl DetailState {
             Key::BackTab => Page::before(focus, cursor)
                 .or(focus.last().copied())
                 .unwrap_or(cursor),
-            Key::Down | Key::Char('j') => (cursor + 1).min(last),
-            Key::Up | Key::Char('k') => cursor.saturating_sub(1),
+            // Go to the next item, but scroll through text too long to show at once.
+            Key::Down | Key::Char('j') => {
+                let next = [focus, headings].map(|stops| Page::after(stops, cursor));
+                let next = next.into_iter().flatten().min().unwrap_or(last);
+                next.min(self.offset + page.visible - 1 + half)
+            }
+            Key::Up | Key::Char('k') => {
+                let previous = [focus, headings].map(|stops| Page::before(stops, cursor));
+                let previous = previous.into_iter().flatten().max().unwrap_or(0);
+                previous.max(self.offset.saturating_sub(half))
+            }
             Key::PageDown => (cursor + page.visible).min(last),
             Key::PageUp => cursor.saturating_sub(page.visible),
             _ => cursor,

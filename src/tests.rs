@@ -954,6 +954,76 @@ fn details_end_with_the_notes_and_limitations() {
 }
 
 #[test]
+fn arrows_move_between_items_and_scroll_through_long_text() {
+    let long: Vec<String> = (0..60).map(|n| format!("Line {n:02}.")).collect();
+    let ask = |text: &str, id: &str| {
+        format!(r#""content":"{text}","toolRequests":[{{"toolCallId":"{id}","name":"bash"}}]"#)
+    };
+    let run = |id: &str, second| call(id, second, "bash", r#""command":"ls""#, r#""success":true"#);
+    let dir = TempDir::new();
+    let path = dir.session(
+        "log",
+        &[
+            event("user.message", 0, r#""content":"Go""#),
+            event("assistant.turn_start", 0, ""),
+            request("one", 1) + &message("one", 2, &ask("Short.", "a")),
+            run("a", 3),
+            request("two", 5) + &message("two", 6, &ask(&long.join("\\n"), "b")),
+            run("b", 7),
+            request("three", 9) + &message("three", 10, r#""content":"Done.""#),
+        ],
+    );
+    let pointer = |frame: &String| {
+        let line = frame.lines().find(|line| line.starts_with('›')).unwrap();
+        line.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+
+    let mut keys = vec![Key::Enter];
+    keys.extend([Key::Down; 6]);
+    keys.extend([Key::Up; 6]);
+    keys.extend(typed("bq"));
+    let mut script = Script::new((60, 120), &keys);
+    script.browse(&path);
+    let stops: Vec<String> = script.frames[1..14].iter().map(pointer).collect();
+    for (stop, expected) in stops.iter().zip([
+        "› YOUR INPUT",
+        "› HOW IT ENDED",
+        "› USAGE",
+        "› WHAT THE MODEL DID",
+        "› ▸ 1 “Short.”",
+        "› ▸ 2 “Line 00.",
+        "› ▸ 3 “Done.”",
+    ]) {
+        assert!(stop.starts_with(expected), "{expected:?} in {stops:#?}");
+    }
+    let back: Vec<_> = stops[7..].iter().rev().collect();
+    assert_eq!(back, stops[..6].iter().collect::<Vec<_>>());
+
+    // Open the second request on a short screen, then read down and back up.
+    let mut keys = vec![Key::Enter];
+    keys.extend([Key::Tab; 2]);
+    keys.push(Key::Right);
+    keys.extend([Key::Down; 14]);
+    keys.extend([Key::Up; 14]);
+    keys.extend(typed("bq"));
+    let mut script = Script::new((20, 120), &keys);
+    script.browse(&path);
+    for frames in [&script.frames[4..19], &script.frames[18..33]] {
+        for line in &long {
+            let seen = |frame: &String| {
+                frame
+                    .lines()
+                    .any(|text| text.trim_matches([' ', '›']) == line)
+            };
+            assert!(frames.iter().any(seen), "never showed {line}");
+        }
+    }
+    let down = script.frames[4..19].iter().map(pointer);
+    let calls = down.filter(|line| line.contains(" bash ")).count();
+    assert_eq!(calls, 1);
+}
+
+#[test]
 fn usage_lines_up_and_shortens_long_values() {
     let usage = r#""usage":{"accounting":{"usageId":"u"},"model":"m","inputTokens":17761965,"outputTokens":62391,"cacheReadTokens":17343728,"duration":1279000,"copilotUsage":{"totalNanoAiu":1361200000000}}"#;
     let skill = |name: &str| event("skill.invoked", 3, &format!(r#""name":"{name}""#));
