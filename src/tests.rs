@@ -793,6 +793,55 @@ fn picker_moves_by_a_page_and_stops_at_the_ends() {
 }
 
 #[test]
+fn both_lists_jump_ten_rows_and_to_either_end() {
+    use Key::*;
+    let dir = TempDir::new();
+    let input = |n: usize| event("user.message", n, &format!(r#""content":"Job {n:02}""#));
+    let keys = [
+        ShiftDown,
+        ShiftDown,
+        ShiftDown,
+        ShiftUp,
+        Char('g'),
+        Char('G'),
+        Char('g'),
+        ShiftUp,
+        Char('/'),
+        ShiftDown,
+        Esc,
+        Char('q'),
+    ];
+    let expected = [0, 10, 20, 24, 14, 0, 24, 0, 0, 0, 10];
+    let job = |row: &str| row[row.find("Job").unwrap() + 4..][..2].parse().unwrap();
+
+    let path = dir.session("log", &(0..25).map(input).collect::<Vec<_>>());
+    let mut script = Script::new((40, 120), &keys);
+    script.browse(&path);
+    let rows: Vec<usize> = script.selected[..11].iter().map(|row| job(row)).collect();
+    assert_eq!(rows, expected);
+
+    let dir = TempDir::new();
+    for n in 0..25 {
+        dir.session(&format!("{n:02}"), &[input(n)]);
+    }
+    let mut script = Script::new((40, 120), &keys);
+    choose_session(
+        &mut Screen::new(&mut script).unwrap(),
+        &dir.0,
+        &mut SessionCache::default(),
+        None,
+        &mut PickerFilter::default(),
+    )
+    .unwrap();
+    // Sessions are in order of modification, so compare places in the list.
+    let frame = script.frames[0].lines();
+    let listed: Vec<usize> = frame.filter(|line| line.contains("Job")).map(job).collect();
+    let place = |row: &String| listed.iter().position(|&n| n == job(row)).unwrap();
+    let rows: Vec<usize> = script.selected[..11].iter().map(place).collect();
+    assert_eq!(rows, expected);
+}
+
+#[test]
 fn picker_search_edits_the_old_filter_and_escape_restores_it() {
     let mut keys = typed("/qui");
     keys.extend([Key::Enter, Key::Down]);

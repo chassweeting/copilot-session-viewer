@@ -35,6 +35,24 @@ pub enum Key {
     Tick,
 }
 
+impl Key {
+    /// The row that this key selects in a list, if it is a movement key.
+    pub fn select(self, selected: usize, rows: usize) -> Option<usize> {
+        const JUMP: usize = 10;
+        let last = rows.checked_sub(1)?;
+        let row = match self {
+            Key::Up | Key::Char('k') => selected.saturating_sub(1),
+            Key::Down | Key::Char('j') => selected + 1,
+            Key::ShiftUp => selected.saturating_sub(JUMP),
+            Key::ShiftDown => selected + JUMP,
+            Key::Char('g') => 0,
+            Key::Char('G') => last,
+            _ => return None,
+        };
+        Some(row.min(last))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cell {
     /// Empty for the second half of a wide character.

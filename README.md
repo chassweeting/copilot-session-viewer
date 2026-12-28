@@ -57,12 +57,14 @@ HOME="$PWD/demo" copilot-sessions
 | `→` / `←` | `→` expands a parent, then opens it; `←` collapses it | The same for inputs with children; otherwise go deeper or back |
 | `/` | Filter by ID, title or first request | Filter inputs by text, model or skill |
 | `t` `d` `r` `c` `o` | | Sort by tokens, duration, requests, tool calls or original order |
-| `Shift+↑` / `Shift+↓` or `[` / `]` | | Previous or next section in details |
+| `Shift+↑` / `Shift+↓` | Move 10 rows | Move 10 rows; in details, to the previous or next section |
+| `g` / `G` | First or last row | First or last row, except in details |
+| `[` / `]` | | Previous or next section in details |
 | `Tab` / `Shift+Tab` | | Next or previous action in details |
 | `b` | | Back from details |
 | `q` / `Esc` | Quit | Back, then leave the session |
 
-The `/` filter applies as you type, and `↑` / `↓` still move through the matches. `Enter` keeps the filter and returns
+The `/` filter applies as you type, and the arrow keys still move through the matches. `Enter` keeps the filter and returns
 to the list; `Esc` cancels, restoring the previous filter and selection. Pressing `/` again edits the current filter;
 delete all its text to clear it.
 

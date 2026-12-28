@@ -648,16 +648,6 @@ impl Columns {
     }
 }
 
-/// The session `count` rows above or below, stopping at the ends.
-fn neighbour(rows: &[TreeRow], selected: usize, count: usize, below: bool) -> Option<String> {
-    let index = if below {
-        (selected + count).min(rows.len().saturating_sub(1))
-    } else {
-        selected.saturating_sub(count)
-    };
-    rows.get(index).map(|row| row.session.id.clone())
-}
-
 /// Let the reader pick a session; `None` means they quit.
 pub fn choose_session(
     screen: &mut Screen,
@@ -760,10 +750,11 @@ pub fn choose_session(
                     selected_id = saved_id.take();
                     typing = None;
                 }
-                (Edit::Unused, Key::Up | Key::Down) => {
-                    selected_id = neighbour(rows, selected, 1, key == Key::Down);
+                (Edit::Unused, _) => {
+                    if let Some(row) = key.select(selected, rows.len()) {
+                        selected_id = Some(rows[row].session.id.clone());
+                    }
                 }
-                (Edit::Unused, _) => {}
             }
             continue;
         }
@@ -774,10 +765,13 @@ pub fn choose_session(
                 typing = Some((field, search.clone(), selected_id.clone()));
             }
             (_, None) => {}
-            (Key::Up | Key::Char('k'), _) => selected_id = neighbour(rows, selected, 1, false),
-            (Key::Down | Key::Char('j'), _) => selected_id = neighbour(rows, selected, 1, true),
             (Key::PageUp | Key::PageDown, _) => {
-                selected_id = neighbour(rows, selected, visible, key == Key::PageDown);
+                let row = if key == Key::PageDown {
+                    (selected + visible).min(rows.len() - 1)
+                } else {
+                    selected.saturating_sub(visible)
+                };
+                selected_id = Some(rows[row].session.id.clone());
             }
             (Key::Right, Some(row)) if row.expandable && !row.open => {
                 let id = &row.session.id;
@@ -800,7 +794,11 @@ pub fn choose_session(
                 }
             }
             (Key::Enter | Key::Right, Some(row)) => return Ok(Some(row.session.path.clone())),
-            _ => {}
+            _ => {
+                if let Some(row) = key.select(selected, rows.len()) {
+                    selected_id = Some(rows[row].session.id.clone());
+                }
+            }
         }
     }
 }
@@ -852,6 +850,8 @@ fn hint(row: Option<&TreeRow>, owners: &HashMap<String, String>, width: usize) -
             "/ Search",
             "q Quit",
             "Up/down move",
+            "Shift+Up/Down 10 rows",
+            "g/G ends",
         ],
     )
 }
