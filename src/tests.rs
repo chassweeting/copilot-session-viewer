@@ -277,6 +277,48 @@ fn only_a_matching_successful_recheck_clears_a_warning() {
 }
 
 #[test]
+fn a_recorded_exit_code_counts_without_a_status_line() {
+    let check = |id: &str, second, code: u8, output: &str| {
+        let result = format!(
+            r#""success":true,"result":{{"content":"{output}"}},"shellExecution":{{"exitCode":{code}}}"#
+        );
+        call(
+            id,
+            second,
+            "bash",
+            r#""command":"ruff check a.py""#,
+            &result,
+        )
+    };
+    let mut events = vec![
+        event("user.message", 0, r#""content":"Lint""#),
+        event("assistant.turn_start", 1, ""),
+        check("a", 2, 1, "Found 1 error."),
+    ];
+    let failed = &parse(&events)[0].tools[0];
+    assert!(failed.flagged);
+    assert_eq!(failed.outcome, "tool completed, exit 1");
+    assert_eq!(failed.issue, "Lint: no passing recheck found");
+    events.push(check("b", 4, 0, "All checks passed!"));
+    assert!(!parse(&events)[0].tools[0].flagged);
+}
+
+#[test]
+fn argument_size_covers_the_whole_text_in_either_form() {
+    let long = "x".repeat(8000);
+    for args in [format!(r#"{{"command":"{long}"}}"#), format!(r#""{long}""#)] {
+        let data = format!(r#""toolName":"bash","toolCallId":"a","arguments":{args}"#);
+        let input = &parse(&[
+            event("user.message", 0, r#""content":"Go""#),
+            event("assistant.turn_start", 1, ""),
+            event("tool.execution_start", 2, &data),
+        ])[0];
+        let tokens = input.tools[0].argument_tokens;
+        assert!((2000..2010).contains(&tokens), "{tokens}");
+    }
+}
+
+#[test]
 fn denied_calls_do_not_expose_the_raw_error() {
     let denied = r#""success":false,"error":{"code":"denied","message":"Permission denied because no interactive user response was available. private detail"}"#;
     let input = &parse(&[
@@ -1152,6 +1194,80 @@ fn ending_separates_interrupted_unmarked_and_missing_answers() {
     let asked = r#""content":"Running.","toolRequests":[{"toolCallId":"a","name":"bash"}]"#;
     let page = with([said(asked), String::new()]);
     assert!(page.contains("? No final answer recorded. The session may still be running."));
+}
+
+#[test]
+fn a_call_after_the_last_message_means_it_was_not_the_ending() {
+    let result = r#""success":true,"result":{"content":"ok"}"#;
+    let list = |id, second| {
+        let args = r#""command":"ls""#;
+        call(id, second, "bash", args, result)
+    };
+    let mut events = vec![
+        event("user.message", 0, r#""content":"Go""#),
+        event("assistant.turn_start", 1, ""),
+        list("a", 2),
+        message("one", 4, r#""content":"Looking.""#),
+    ];
+    assert!(ending(&events).contains("Last message"));
+    // This call joins the step of the first one, before the message.
+    events.push(list("b", 5));
+    assert!(ending(&events).contains("? No final answer recorded"));
+}
+
+#[test]
+fn a_subagent_answers_its_own_prompt_but_not_its_parents() {
+    let sub = |second, rest: &str| {
+        let data = format!(r#""interactionId":"i","parentToolCallId":"t",{rest}"#);
+        event("assistant.message", second, &data)
+    };
+    let final_sub = || sub(5, r#""phase":"final_answer","content":"Sub says.""#);
+    let answer = |second| {
+        let data = r#""interactionId":"i","phase":"final_answer","content":"Real answer.""#;
+        message("m", second, data)
+    };
+    let log = |parent: &str, rest: &[String]| {
+        let prompt = format!(r#""content":"Go","interactionId":"i"{parent}"#);
+        let start = [
+            event("user.message", 0, &prompt),
+            event("assistant.turn_start", 1, r#""interactionId":"i""#),
+        ];
+        ending(&[&start, rest].concat())
+    };
+
+    let page = log("", &[final_sub()]);
+    assert!(page.contains("? No final answer recorded"), "{page}");
+    let page = log("", &[sub(5, r#""content":"Sub says.""#)]);
+    assert!(page.contains("? No final answer recorded"), "{page}");
+    for events in [[final_sub(), answer(40)], [answer(40), final_sub()]] {
+        let page = log("", &events);
+        assert!(
+            line_with(&page, "Final answer").ends_with("40.0s"),
+            "{page}"
+        );
+        assert_eq!(line_with(&page, "Answer "), "Answer Real answer.");
+    }
+
+    let sub_marks = event(
+        "tool.execution_start",
+        3,
+        r#""interactionId":"i","parentToolCallId":"t","toolName":"task_complete","toolCallId":"c","arguments":{}"#,
+    ) + &event(
+        "tool.execution_complete",
+        4,
+        r#""toolCallId":"c","success":true"#,
+    );
+    let page = log("", std::slice::from_ref(&sub_marks));
+    assert!(page.contains("? No final answer recorded"), "{page}");
+
+    let own = r#","parentToolCallId":"t""#;
+    let page = log(own, &[sub_marks]);
+    assert!(page.contains("marked the task complete"), "{page}");
+    let page = log(own, &[final_sub()]);
+    assert!(line_with(&page, "Final answer").ends_with("5.0s"), "{page}");
+    assert_eq!(line_with(&page, "Answer "), "Answer Sub says.");
+    let page = log(own, &[sub(5, r#""content":"Sub says.""#)]);
+    assert!(page.contains("Last message"), "{page}");
 }
 
 #[test]

@@ -9,8 +9,8 @@ use crate::json::{self, Value};
 use crate::pattern::re;
 use crate::shell::{Check, Checker, check_scopes};
 use crate::text::{
-    casefold, estimated_tokens, file_name, log_lines, parent_name, safe_text, safe_value, seconds,
-    split_lines,
+    casefold, estimated_tokens, estimated_value_tokens, file_name, log_lines, parent_name,
+    safe_text, safe_value, seconds, split_lines,
 };
 use crate::time::Stamp;
 
@@ -33,6 +33,7 @@ pub struct CallContext {
 pub struct Call {
     pub line: usize,
     pub name: String,
+    pub subagent: bool,
     pub label: String,
     /// Whether the label is the description that the model gave.
     described: bool,
@@ -217,6 +218,7 @@ impl Call {
                 call_label(&name, &args, context)
             },
             command: excerpt(args["command"].as_str().unwrap_or("")),
+            argument_tokens: estimated_value_tokens(&data["arguments"]),
             start: when,
             outcome: "no completion".into(),
             cwd: context.cwd.clone(),
@@ -326,12 +328,13 @@ impl Call {
 
     fn record_exit(&mut self, output: &str) {
         let status = re!(r"(?:^|\n)<shellId: [\w.-]+ completed with exit code (-?\d+)>\s*\z");
-        let Some(status) = status.captures(output) else {
+        let reported = || status.captures(output)?[1].parse().ok();
+        let Some(exit) = self.exit.or_else(reported) else {
             return;
         };
-        self.outcome += &format!(", exit {}", &status[1]);
-        self.exit = self.exit.or(status[1].parse().ok());
-        self.flagged |= &status[1] != "0";
+        self.exit = Some(exit);
+        self.outcome += &format!(", exit {exit}");
+        self.flagged |= exit != 0;
         for check in &self.checks {
             let checker = check.checker;
             let key = RetryKey::Check {

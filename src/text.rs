@@ -316,7 +316,27 @@ pub fn shorten(text: &str, width: usize) -> String {
 
 /// A rough token count for text that the log does not count.
 pub fn estimated_tokens(text: &str) -> u64 {
-    char_len(text).div_ceil(4) as u64
+    tokens_in(char_len(text))
+}
+
+/// A rough token count for a JSON value, from its keys and values.
+pub fn estimated_value_tokens(value: &Value) -> u64 {
+    fn length(value: &Value) -> usize {
+        match value {
+            Value::String(text) => char_len(text),
+            Value::Array(items) => items.iter().map(length).sum(),
+            Value::Object(fields) => fields
+                .iter()
+                .map(|(key, value)| char_len(key) + length(value))
+                .sum(),
+            _ => 1,
+        }
+    }
+    tokens_in(length(value))
+}
+
+fn tokens_in(characters: usize) -> u64 {
+    characters.div_ceil(4) as u64
 }
 
 pub fn number(value: Option<u64>) -> String {

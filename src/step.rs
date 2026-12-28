@@ -135,6 +135,7 @@ impl Steps {
         let data = &event.data;
         let index = self.request(id(&data["apiCallId"]), event);
         let step = &mut self.all[index];
+        step.subagent |= event.subagent;
         if step.model.is_empty() {
             step.model = safe_value(&data["model"]);
         }

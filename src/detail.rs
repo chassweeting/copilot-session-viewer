@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use crate::call::Call;
-use crate::ending::{Outcome, checked, edited_files, outcome};
+use crate::ending::{Outcome, answer, checked, edited_files, last_request, outcome};
 use crate::event::{elapsed, iso_format};
 use crate::pattern::re;
 use crate::screen::{Attr, BLUE, BOLD, DIM, Key, REVERSE, Screen, YELLOW};
@@ -567,8 +567,8 @@ impl Builder<'_> {
 
         let steps = &item.steps.all;
         let last = match outcome {
-            Outcome::Answered => steps.iter().rfind(|step| step.is_answer),
-            Outcome::Message => steps.iter().rfind(|step| step.is_request),
+            Outcome::Answered => answer(item),
+            Outcome::Message => last_request(item),
             _ => steps.iter().rfind(|step| step.note.is_empty()),
         };
         let mut facts: Vec<(&str, String)> = Vec::new();

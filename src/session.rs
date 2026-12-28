@@ -26,6 +26,8 @@ pub struct Child {
 #[derive(Clone, Debug, Default)]
 pub struct Input {
     pub line: usize,
+    /// Whether this is the prompt of a subagent in the same log.
+    pub subagent: bool,
     pub text: String,
     pub quoted_text: String,
     pub start: Option<Stamp>,
@@ -54,6 +56,12 @@ fn or_unknown(text: String, fallback: &str) -> String {
 }
 
 impl Input {
+    /// Whether an event answers this input, rather than being the work of a
+    /// subagent that it started.
+    pub fn owns(&self, from_subagent: bool) -> bool {
+        self.subagent || !from_subagent
+    }
+
     fn observe_time(&mut self, when: Option<Stamp>, kind: &str) {
         if when.is_some() && when >= self.last {
             self.last = when;
@@ -68,8 +76,9 @@ impl Input {
         fallback_turn: Option<usize>,
     ) -> usize {
         let index = self.tools.len();
-        self.tools
-            .push(Call::start(&event.data, event.line, event.when, context));
+        let mut call = Call::start(&event.data, event.line, event.when, context);
+        call.subagent = event.subagent;
+        self.tools.push(call);
         self.steps.add_call(event, index, fallback_turn);
         index
     }
@@ -179,6 +188,7 @@ impl Reader {
         let current = self.inputs.len();
         let mut input = Input {
             line: event.line,
+            subagent: event.subagent,
             text,
             quoted_text: event.data["content"].as_str().unwrap_or("").into(),
             start: event.when,
@@ -330,7 +340,7 @@ impl Reader {
             "assistant.message" => {
                 item.add_model(&data["model"]);
                 item.steps.add_message(event);
-                if !is_final(data) || timing_owner.is_none() {
+                if !is_final(data) || timing_owner.is_none() || !item.owns(event.subagent) {
                     return;
                 }
                 if item.end.is_none() && when.is_some() && when >= item.start {

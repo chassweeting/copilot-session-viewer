@@ -19,23 +19,41 @@ pub enum Outcome {
 }
 
 pub fn outcome(item: &Input) -> Outcome {
-    let completed = |call: &Call| call.name == "task_complete" && call.succeeded();
-    let last = item.steps.all.iter().rfind(|step| step.is_request);
+    let completed =
+        |call: &Call| call.name == "task_complete" && call.succeeded() && item.owns(call.subagent);
+    // Calls that no request claims can join an earlier step, so compare lines.
+    let ends_with = |step: &Step| {
+        let later = |call: &Call| call.line > step.message_line && item.owns(call.subagent);
+        !step.message.is_empty()
+            && step.calls.is_empty()
+            && step.requested.is_empty()
+            && !item.tools.iter().any(later)
+    };
     // Without an interaction ID, an abort is only a note at the end.
     let aborted = |step: &Step| step.note == INTERRUPTED;
     if item.interrupted || item.steps.all.last().is_some_and(aborted) {
         Outcome::Interrupted
-    } else if item.steps.all.iter().any(|step| step.is_answer) {
+    } else if answer(item).is_some() {
         Outcome::Answered
     } else if item.tools.iter().any(completed) {
         Outcome::MarkedComplete
-    } else if last.is_some_and(|step| {
-        !step.message.is_empty() && step.calls.is_empty() && step.requested.is_empty()
-    }) {
+    } else if last_request(item).is_some_and(ends_with) {
         Outcome::Message
     } else {
         Outcome::Unknown
     }
+}
+
+/// The last message marked as the final answer to this input.
+pub fn answer(item: &Input) -> Option<&Step> {
+    let is_answer = |step: &&Step| step.is_answer && item.owns(step.subagent);
+    item.steps.all.iter().rfind(is_answer)
+}
+
+/// The last request made for this input, leaving out its subagents.
+pub fn last_request(item: &Input) -> Option<&Step> {
+    let is_request = |step: &&Step| step.is_request && item.owns(step.subagent);
+    item.steps.all.iter().rfind(is_request)
 }
 
 /// A check that a command runs.
