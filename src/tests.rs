@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::browse::browse;
 use crate::picker::{PickerFilter, SessionCache, choose_session, workspace_metadata};
-use crate::screen::{Cell, Key, REVERSE, Screen, Terminal};
+use crate::screen::{CYAN, Cell, Key, REVERSE, Screen, Terminal};
 use crate::search::SearchField;
 use crate::session::{Input, read_snapshot, refresh_snapshot, session_elapsed};
 use crate::shell::Launches;
@@ -84,6 +84,9 @@ struct Script {
     /// The highlighted text in each frame.
     selected: Vec<String>,
     highlight: String,
+    /// The cyan text in each frame, which is what marks children.
+    cyan: Vec<String>,
+    shown_cyan: String,
     /// Appended to a log just before this key is first pressed.
     growth: Option<(Key, PathBuf, String)>,
     /// Only waiting for a `Key::Tick` takes time.
@@ -99,6 +102,8 @@ impl Script {
             frames: Vec::new(),
             selected: Vec::new(),
             highlight: String::new(),
+            cyan: Vec::new(),
+            shown_cyan: String::new(),
             growth: None,
             now: Instant::now(),
         }
@@ -117,14 +122,15 @@ impl Terminal for Script {
     }
 
     fn draw(&mut self, rows: &[Vec<Cell>]) -> io::Result<()> {
-        let highlight = rows
-            .iter()
-            .flatten()
-            .filter(|cell| cell.attr & REVERSE != 0);
+        let styled = |style| -> String {
+            let cells = rows.iter().flatten().filter(|cell| cell.attr & style != 0);
+            cells.map(|cell| cell.text.as_str()).collect()
+        };
+        self.highlight = styled(REVERSE);
+        self.shown_cyan = styled(CYAN);
         let text = |row: &Vec<Cell>| row.iter().map(|cell| cell.text.as_str()).collect();
         let rows: Vec<String> = rows.iter().map(text).collect();
         self.shown = rows.join("\n");
-        self.highlight = highlight.map(|cell| cell.text.as_str()).collect();
         Ok(())
     }
 
@@ -139,6 +145,7 @@ impl Terminal for Script {
         }
         self.frames.push(self.shown.clone());
         self.selected.push(self.highlight.clone());
+        self.cyan.push(self.shown_cyan.clone());
         let key = self.keys.pop_front().expect("script ran out of keys");
         if key == Key::Tick {
             self.now += timeout.unwrap_or_default();
@@ -562,12 +569,10 @@ fn details_list_children_and_open_their_pages() {
     );
     assert!(line_with(page, "gone (87654321)").starts_with("? gone (87654321)"));
     assert!(page.contains("↳ started check") && page.contains("↳ started gone"));
-    assert_eq!(page.matches("↳").count(), 2);
+    assert_eq!(page.matches("↳ started").count(), 2);
     assert_eq!(line_with(page, "Child   "), "Child ◆◆");
-    let parsed = parse(&[fs::read_to_string(&path).unwrap()]);
-    let lines = crate::strip::strip(&parsed[0], None, 100).unwrap();
-    let mut spans = lines.iter().flat_map(|(_, spans)| spans);
-    assert!(spans.all(|&(_, _, style)| style != crate::screen::BOLD));
+    let cyan = script.cyan[1].split_whitespace().collect::<Vec<_>>();
+    assert_eq!(cyan.join(" "), "◆◆ ↳ started check↳ started gone");
 
     assert!(frames[2].contains("› ? check") && frames[2].contains("Right open child"));
     assert!(frames[3].starts_with("Implement › Input 1: Implement › check (12345678)"));

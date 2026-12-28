@@ -8,7 +8,7 @@ use crate::call::Call;
 use crate::ending::{Outcome, answer, checked, edited_files, last_request, outcome};
 use crate::event::{elapsed, iso_format};
 use crate::pattern::re;
-use crate::screen::{Attr, BLUE, BOLD, DIM, Key, REVERSE, Screen, YELLOW};
+use crate::screen::{Attr, BLUE, BOLD, CYAN, DIM, Key, REVERSE, Screen, YELLOW};
 use crate::session::{Child, Input, session_elapsed};
 use crate::step::Step;
 use crate::strip::strip;
@@ -762,6 +762,12 @@ impl Builder<'_> {
             }
             self.page.focus_stops.push(start);
             let end = self.next();
+            for row in end - item.launched(step).count()..end {
+                let size = cell_width(&self.page.lines[row]) - STEP_INDENT;
+                self.page
+                    .styled
+                    .insert(row, vec![(STEP_INDENT, size, CYAN)]);
+            }
             self.page
                 .step_at
                 .extend((start..end).map(|row| (row, (start, step.line))));

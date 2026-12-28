@@ -122,7 +122,7 @@ A child session shows the same figures under **Session details**.
 ### Child sessions
 
 If an input started other sessions, they are listed below its usage with their own figures. Press `Enter` or `→` on one to
-open its page, and `←` to come back. In the timeline, `↳ started` marks the request that started each one.
+open its page, and `←` to come back. In the timeline, a cyan `↳ started` line marks the request that started each one.
 
 ### What the model did
 
