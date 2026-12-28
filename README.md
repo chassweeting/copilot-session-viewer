@@ -24,15 +24,26 @@ missing skills:**
 
 ## Install and run
 
+On a Mac, use [Homebrew](https://brew.sh):
+
 ```sh
 brew install chassweeting/tap/copilot-session-viewer
-copilot-sessions
 ```
 
-That lists the sessions in `~/.copilot/session-state`. It works on macOS and 64-bit Linux.
+On 64-bit Linux, download the program. There is nothing else to install:
 
-On Windows, install it inside [WSL](https://learn.microsoft.com/windows/wsl/install). It lists the sessions you run in WSL,
-not those you run directly in Windows.
+```sh
+curl -fsSL "https://github.com/chassweeting/copilot-session-viewer/releases/latest/download/copilot-sessions-linux-$(uname -m).tar.gz" | sudo tar -xz -C /usr/local/bin
+```
+
+On Windows, do the same inside [WSL](https://learn.microsoft.com/windows/wsl/install). You'll see the sessions you run in
+WSL, not those you run directly in Windows.
+
+Then start it, to list the sessions in `~/.copilot/session-state`:
+
+```sh
+copilot-sessions
+```
 
 **You only need the arrow keys to get around:** `↑` and `↓` to move, `→` to open and `←` to go back. Press `/` to search,
 and `q` in the list to quit.
