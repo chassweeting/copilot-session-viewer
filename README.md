@@ -31,6 +31,9 @@ copilot-sessions
 
 That lists the sessions in `~/.copilot/session-state`. It works on macOS and 64-bit Linux.
 
+On Windows, install it inside [WSL](https://learn.microsoft.com/windows/wsl/install). It lists the sessions you run in WSL,
+not those you run directly in Windows.
+
 **You only need the arrow keys to get around:** `↑` and `↓` to move, `→` to open and `←` to go back. Press `/` to search,
 and `q` in the list to quit.
 
