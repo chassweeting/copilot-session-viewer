@@ -725,10 +725,14 @@ fn empty_and_invalid_logs_are_errors() {
 fn picker_nests_a_child_and_finds_it_by_id() {
     let dir = TempDir::new();
     linked_sessions(&dir);
-    dir.session(
+    let other = dir.session(
         "other",
         &[event("user.message", 0, r#""content":"Unrelated""#)],
     );
+    // Files written together can share a timestamp, and the newest is selected.
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(1);
+    let file = fs::File::options().write(true).open(other).unwrap();
+    file.set_modified(later).unwrap();
     let mut keys = vec![Key::Char('/')];
     keys.extend(CHILD.to_uppercase().chars().map(Key::Char));
     keys.extend([Key::Enter, Key::Enter]);

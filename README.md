@@ -11,7 +11,7 @@ and warnings. It is read-only. It never runs logged commands, changes logs or se
 
 ![What the model did for one input: a coloured strip of its thinking, messages, tool calls and results, then each request with its tokens, credits and times](docs/images/timeline.png)
 
-It runs on macOS and 64-bit Linux; only macOS has been tested.
+It runs on macOS and 64-bit Linux (ARM and Intel/AMD), and has been tested on both.
 
 ## Install and run
 
