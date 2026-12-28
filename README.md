@@ -97,6 +97,11 @@ Views refresh every two seconds.
 - **Child sessions** are linked when a session runs `copilot -p …` and the log shows the child's session ID. More commands
   may follow the prompt if the output has exactly one child session ID. Other ways of starting a session are not guessed.
 
+### Your input
+
+An input of more than 10 lines is cut to its first 6. Press `Enter` or `→` on **Your input** to read the rest, and `←` to
+collapse it again.
+
 ### How it ended
 
 An input's page says whether it got a final answer, was marked complete by the model, was interrupted, or stopped

@@ -15,11 +15,12 @@ use crate::strip::strip;
 use crate::table::{CallLayout, call_layout, call_rows, footer, table_values, tool_status};
 use crate::text::{
     cell_width, column_with, expand_tabs, file_name, number, parent_name, safe_display, seconds,
-    shorten, split_lines, wrap_cells, wrap_limited, wrap_words,
+    shorten, split_lines, wrap_cells, wrap_indented, wrap_limited, wrap_words,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Section {
+    Input,
     Conclusion,
     Metadata,
 }
@@ -101,6 +102,10 @@ pub struct Page {
 const LABEL: usize = 14;
 /// Width of the bars that show shares of the input tokens.
 const BAR: usize = 20;
+
+/// An input longer than this many lines is cut to the first few until expanded.
+const LONG_INPUT: usize = 10;
+const INPUT_PREVIEW: usize = 6;
 
 /// A terminal needs this many rows before the strip can stay in view.
 const PIN_HEIGHT: usize = 30;
@@ -400,15 +405,35 @@ impl Builder<'_> {
     fn input_summary(&mut self) {
         let item = self.item;
         self.page.heading_stops.push(self.next());
-        self.wrap(&format!("YOUR INPUT · line {}", item.line));
         let quote = or(&item.quoted_text, &item.text)
             .replace("\r\n", "\n")
             .replace('\r', "\n");
-        for paragraph in quote.split('\n') {
-            let text = safe_display(&expand_tabs(paragraph, 4));
-            for chunk in wrap_cells(&text, self.available.saturating_sub(2).max(1)) {
-                self.push(format!("│ {chunk}"));
+        let wrapped = |indent: usize| -> Vec<String> {
+            let room = self.available.saturating_sub(indent + 2).max(1);
+            quote
+                .split('\n')
+                .flat_map(|line| wrap_indented(&safe_display(&expand_tabs(line, 4)), room))
+                .collect()
+        };
+        let title = format!("YOUR INPUT · line {}", item.line);
+        let mut lines = wrapped(0);
+        if lines.len() <= LONG_INPUT {
+            self.wrap(&title);
+            for line in lines {
+                self.push(format!("│ {line}"));
             }
+        } else {
+            lines = wrapped(2);
+            let owner = self.next();
+            if !self.section(Section::Input, &title) {
+                let hidden = lines.len() - INPUT_PREVIEW;
+                lines.truncate(INPUT_PREVIEW);
+                lines.push(format!("… {} more lines", number(Some(hidden as u64))));
+            }
+            for line in lines {
+                self.push(format!("  │ {line}"));
+            }
+            self.enclose(owner + 1..self.next(), owner);
         }
         self.ending();
         self.push("");
@@ -1155,6 +1180,7 @@ impl DetailState {
         } else if let Some(section) = page.section_at.get(&self.cursor) {
             match section {
                 _ if self.sections.contains(section) => "Left collapse",
+                Section::Input => "Right expand",
                 Section::Conclusion => "Right conclusion",
                 Section::Metadata => "Right details",
             }

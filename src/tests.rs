@@ -14,7 +14,7 @@ use crate::screen::{CYAN, Cell, Key, REVERSE, Screen, Terminal};
 use crate::search::SearchField;
 use crate::session::{Input, read_snapshot, refresh_snapshot, session_elapsed};
 use crate::shell::Launches;
-use crate::text::{column, shorten, wrap_words};
+use crate::text::{column, shorten, wrap_indented, wrap_words};
 
 const CHILD: &str = "12345678-1111-2222-3333-444444444444";
 
@@ -993,6 +993,12 @@ fn text_fits_by_cell_and_breaks_at_words_and_hyphens() {
     assert_eq!(wrap_words("日本語日本", 5), ["日本", "語日", "本"]);
     assert_eq!(wrap_words("日e\u{301}本", 1), ["日", "e\u{301}", "本"]);
     assert_eq!(shorten("日本語 日本語 abc", 10), "日本語…");
+    assert_eq!(
+        wrap_indented("    let total = one", 14),
+        ["    let total", "    = one"]
+    );
+    assert_eq!(wrap_indented("          deep", 8), ["    deep"]);
+    assert_eq!(wrap_indented("   ", 8), [""]);
 }
 
 #[test]
@@ -1269,6 +1275,45 @@ fn arrows_move_between_items_and_scroll_through_long_text() {
     let down = script.frames[4..19].iter().map(pointer);
     let calls = down.filter(|line| line.contains(" bash ")).count();
     assert_eq!(calls, 1);
+}
+
+#[test]
+fn a_long_input_is_cut_until_expanded() {
+    use Key::*;
+    let frames = |height, count: usize, keys: &[Key]| {
+        let text: Vec<String> = (1..=count).map(|n| format!("Line {n:02}.")).collect();
+        let content = format!(r#""content":"{}""#, text.join("\\n"));
+        let dir = TempDir::new();
+        let path = dir.session("log", &[event("user.message", 0, &content)]);
+        let mut script = Script::new((height, 80), keys);
+        script.browse(&path);
+        script.frames
+    };
+    let short = &frames(60, 10, &[Enter, Char('b'), Char('q')])[1];
+    assert!(short.contains("› YOUR INPUT") && short.contains("Line 10."));
+    assert!(!short.contains("more lines") && !short.contains("Right expand"));
+
+    let long = frames(
+        60,
+        11,
+        &[Enter, Right, Char('b'), Right, Char('b'), Char('q')],
+    );
+    let cut = &long[1];
+    assert!(cut.contains("› ▸ YOUR INPUT") && cut.contains("Right expand"));
+    assert!(cut.contains("│ Line 06.") && !cut.contains("│ Line 07."));
+    assert!(cut.contains("│ … 5 more lines") && cut.contains("USAGE"));
+    let open = &long[2];
+    assert!(open.contains("› ▾ YOUR INPUT") && open.contains("Left collapse"));
+    assert!(open.contains("Line 11.") && !open.contains("more lines"));
+    // Leaving the page and coming back collapses the input again.
+    assert_eq!(&long[4], cut);
+
+    // Collapsing from inside the text returns to its title.
+    let keys = [Enter, Right, PageDown, Left, Left, Char('q')];
+    let inside = frames(20, 60, &keys);
+    assert!(inside[3].contains("› ") && !inside[3].contains("YOUR INPUT"));
+    assert_eq!(inside[4], inside[1]);
+    assert_eq!(inside[5], inside[0]);
 }
 
 #[test]
