@@ -564,6 +564,10 @@ fn details_list_children_and_open_their_pages() {
     assert!(page.contains("↳ started check") && page.contains("↳ started gone"));
     assert_eq!(page.matches("↳").count(), 2);
     assert_eq!(line_with(page, "Child   "), "Child ◆◆");
+    let parsed = parse(&[fs::read_to_string(&path).unwrap()]);
+    let lines = crate::strip::strip(&parsed[0], None, 100).unwrap();
+    let mut spans = lines.iter().flat_map(|(_, spans)| spans);
+    assert!(spans.all(|&(_, _, style)| style != crate::screen::BOLD));
 
     assert!(frames[2].contains("› ? check") && frames[2].contains("Right open child"));
     assert!(frames[3].starts_with("Implement › Input 1: Implement › check (12345678)"));

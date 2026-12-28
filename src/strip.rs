@@ -140,7 +140,8 @@ pub fn strip(item: &Input, current: Option<usize>, available: usize) -> Option<V
         .collect();
     if !item.children.is_empty() {
         let marks: String = children[first..last].iter().collect();
-        let spans = vec![(0, LABEL, DIM), (LABEL, last - first, BOLD)];
+        // Not bold: some terminals give bold text its own colour, which can be unreadable.
+        let spans = vec![(0, LABEL, DIM)];
         lines.insert(TOOL_CALL + 1, (column("Child", LABEL) + &marks, spans));
     }
     lines.push(numbers(&groups, &starts, current, first..last, width));
