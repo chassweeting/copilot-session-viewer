@@ -31,8 +31,8 @@ copilot-sessions
 
 That lists the sessions in `~/.copilot/session-state`. It works on macOS and 64-bit Linux.
 
-Use `↑` and `↓` to move, `→` to open, `←` to go back and `/` to search. Press `q` to go back a level, or to quit from the
-list. The bottom of the screen shows the main keys for each view.
+**You only need the arrow keys to get around:** `↑` and `↓` to move, `→` to open and `←` to go back. Press `/` to search,
+and `q` in the list to quit.
 
 To skip the list and open a particular session, give its directory or log file:
 
@@ -43,7 +43,8 @@ copilot-sessions /path/to/events.jsonl
 
 ## Learn more
 
-- [Guide](docs/guide.md): every key, and what the icons, times and figures mean
+- [Guide](docs/guide.md): a legend for the icons, times and figures, plus some shortcuts. We try to keep the screens
+  self-explanatory, so you may never need it
 - [Development](docs/development.md): build from source, try the demo sessions and find your way around the code
 
 ## Licence
