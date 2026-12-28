@@ -1,6 +1,6 @@
 //! A strip of coloured blocks that shows the shape of an input's work.
 
-use crate::screen::{Attr, BLUE, BOLD, CYAN, DIM, GREEN, MAGENTA, REVERSE, YELLOW};
+use crate::screen::{Attr, BLUE, BOLD, CYAN, DIM, GREEN, MAGENTA, ORANGE, REVERSE, YELLOW};
 use crate::session::Input;
 use crate::step::Step;
 use crate::text::{column, estimated_tokens};
@@ -8,12 +8,13 @@ use crate::text::{column, estimated_tokens};
 const LANES: [(&str, Attr); 5] = [
     ("Input", BLUE),
     ("Thinking", MAGENTA),
-    ("Message", CYAN),
+    ("Message", ORANGE),
     ("Tool call", YELLOW),
     ("Tool result", GREEN),
 ];
 const TOOL_CALL: usize = 3;
 const LABEL: usize = 13;
+const CHILD: char = '◆';
 
 /// A line, with the column, length and style of each coloured part.
 pub type Line = (String, Vec<(usize, usize, Attr)>);
@@ -23,6 +24,7 @@ struct Group {
     number: Option<usize>,
     tokens: [u64; LANES.len()],
     flagged: bool,
+    children: usize,
 }
 
 fn group(step: &Step, number: Option<usize>, item: &Input) -> Group {
@@ -46,6 +48,7 @@ fn group(step: &Step, number: Option<usize>, item: &Input) -> Group {
             calls().map(|call| call.result_tokens).sum(),
         ],
         flagged: calls().any(|call| call.flagged),
+        children: item.launched(step).count(),
     }
 }
 
@@ -54,6 +57,15 @@ fn length(tokens: u64, scale: f64) -> usize {
     match tokens {
         0 => 0,
         _ => ((tokens as f64).sqrt() / scale).round().max(1.0) as usize,
+    }
+}
+
+impl Group {
+    /// Block length in each lane, with room for a mark per child in the tool calls.
+    fn lengths(&self, scale: f64) -> [usize; LANES.len()] {
+        let mut lengths = self.tokens.map(|tokens| length(tokens, scale));
+        lengths[TOOL_CALL] = lengths[TOOL_CALL].max(self.children);
+        lengths
     }
 }
 
@@ -72,6 +84,7 @@ pub fn strip(item: &Input, current: Option<usize>, available: usize) -> Option<V
         number: None,
         tokens: [item.prompt_tokens, 0, 0, 0, 0],
         flagged: false,
+        children: 0,
     }];
     for step in &item.steps.all {
         number += usize::from(step.is_request);
@@ -81,25 +94,26 @@ pub fn strip(item: &Input, current: Option<usize>, available: usize) -> Option<V
 
     // Shrink the blocks to fit, then scroll rather than lose their proportions.
     let mut scale = 2.0;
-    let total = |scale| -> usize {
-        let blocks = groups.iter().flat_map(|group| group.tokens);
-        blocks.map(|tokens| length(tokens, scale)).sum()
-    };
+    let total = |scale| -> usize { groups.iter().flat_map(|group| group.lengths(scale)).sum() };
     while total(scale) > room && scale < 14.0 {
         scale *= 1.2;
     }
     let width = total(scale);
 
     let mut lanes = vec![vec![' '; width]; LANES.len()];
+    let mut children = vec![' '; width];
     let mut starts = Vec::new();
     let mut at = 0;
     for group in &groups {
         starts.push(at);
-        for (lane, &tokens) in group.tokens.iter().enumerate() {
-            let end = at + length(tokens, scale);
+        for (lane, length) in group.lengths(scale).into_iter().enumerate() {
+            let end = at + length;
             lanes[lane][at..end].fill('▄');
             if group.flagged && lane == TOOL_CALL {
                 lanes[lane][at] = '!';
+            }
+            if lane == TOOL_CALL {
+                children[at..at + group.children].fill(CHILD);
             }
             at = end;
         }
@@ -127,6 +141,11 @@ pub fn strip(item: &Input, current: Option<usize>, available: usize) -> Option<V
             (column(label, LABEL) + &blocks, spans)
         })
         .collect();
+    if !item.children.is_empty() {
+        let marks: String = children[first..last].iter().collect();
+        let spans = vec![(0, LABEL, DIM), (LABEL, last - first, CYAN)];
+        lines.insert(TOOL_CALL + 1, (column("Child", LABEL) + &marks, spans));
+    }
     lines.push(numbers(&groups, &starts, current, first..last, width));
     Some(lines)
 }

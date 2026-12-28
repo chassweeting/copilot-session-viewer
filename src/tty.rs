@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::screen::{
-    Attr, BLUE, BOLD, CYAN, Cell, DIM, GREEN, Key, MAGENTA, REVERSE, Terminal, YELLOW,
+    Attr, BLUE, BOLD, CYAN, Cell, DIM, GREEN, Key, MAGENTA, ORANGE, REVERSE, Terminal, YELLOW,
 };
 use crate::sys;
 
@@ -111,6 +111,8 @@ fn sgr(attr: Attr) -> String {
         (BLUE, ";34"),
         (MAGENTA, ";35"),
         (GREEN, ";32"),
+        // The basic colours have no orange, so this comes from the 256.
+        (ORANGE, ";38;5;208"),
     ] {
         if attr & flag != 0 {
             code.push_str(value);

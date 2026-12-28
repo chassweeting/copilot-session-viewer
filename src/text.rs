@@ -299,6 +299,18 @@ pub fn wrap_words(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
+/// Word wrap that keeps blank lines and repeats the text's own indentation.
+pub fn wrap_indented(text: &str, width: usize) -> Vec<String> {
+    let body = text.trim_start_matches(' ');
+    let indent = (text.len() - body.len()).min(width / 2);
+    let lines = wrap_words(body, width - indent);
+    if lines.is_empty() {
+        return vec![String::new()];
+    }
+    let indent = " ".repeat(indent);
+    lines.iter().map(|line| format!("{indent}{line}")).collect()
+}
+
 /// Collapse whitespace and cut at a word boundary, marking the cut with `…`.
 pub fn shorten(text: &str, width: usize) -> String {
     let mut chunks = wrap_chunks(&text.split_whitespace().collect::<Vec<_>>().join(" "));

@@ -9,7 +9,7 @@ use crate::call::{Call, CallContext, match_rechecks, parse_args, shell_id};
 use crate::event::{Event, Signature, elapsed, for_each_event, invalid, signature, user_text};
 use crate::json::Value;
 use crate::shell::{Launch, Launches};
-use crate::step::{INTERRUPTED, Steps, Usage, is_final};
+use crate::step::{INTERRUPTED, Step, Steps, Usage, is_final};
 use crate::text::{estimated_tokens, safe_text, safe_value, seconds, split_lines};
 use crate::time::Stamp;
 
@@ -60,6 +60,14 @@ impl Input {
     /// subagent that it started.
     pub fn owns(&self, from_subagent: bool) -> bool {
         self.subagent || !from_subagent
+    }
+
+    /// The child sessions that a step's calls started.
+    pub fn launched<'a>(&'a self, step: &'a Step) -> impl Iterator<Item = &'a Launch> {
+        let calls = || step.calls.iter().map(|&i| &self.tools[i]);
+        self.children
+            .iter()
+            .filter(move |launch| calls().any(|call| call.line == launch.line))
     }
 
     fn observe_time(&mut self, when: Option<Stamp>, kind: &str) {

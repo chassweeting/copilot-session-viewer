@@ -10,11 +10,11 @@ use std::time::{Duration, Instant};
 
 use crate::browse::browse;
 use crate::picker::{PickerFilter, SessionCache, choose_session, workspace_metadata};
-use crate::screen::{Cell, Key, REVERSE, Screen, Terminal};
+use crate::screen::{CYAN, Cell, Key, REVERSE, Screen, Terminal};
 use crate::search::SearchField;
 use crate::session::{Input, read_snapshot, refresh_snapshot, session_elapsed};
 use crate::shell::Launches;
-use crate::text::{column, shorten, wrap_words};
+use crate::text::{column, shorten, wrap_indented, wrap_words};
 
 const CHILD: &str = "12345678-1111-2222-3333-444444444444";
 
@@ -84,6 +84,9 @@ struct Script {
     /// The highlighted text in each frame.
     selected: Vec<String>,
     highlight: String,
+    /// The cyan text in each frame, which is what marks children.
+    cyan: Vec<String>,
+    shown_cyan: String,
     /// Appended to a log just before this key is first pressed.
     growth: Option<(Key, PathBuf, String)>,
     /// Only waiting for a `Key::Tick` takes time.
@@ -99,6 +102,8 @@ impl Script {
             frames: Vec::new(),
             selected: Vec::new(),
             highlight: String::new(),
+            cyan: Vec::new(),
+            shown_cyan: String::new(),
             growth: None,
             now: Instant::now(),
         }
@@ -117,14 +122,15 @@ impl Terminal for Script {
     }
 
     fn draw(&mut self, rows: &[Vec<Cell>]) -> io::Result<()> {
-        let highlight = rows
-            .iter()
-            .flatten()
-            .filter(|cell| cell.attr & REVERSE != 0);
+        let styled = |style| -> String {
+            let cells = rows.iter().flatten().filter(|cell| cell.attr & style != 0);
+            cells.map(|cell| cell.text.as_str()).collect()
+        };
+        self.highlight = styled(REVERSE);
+        self.shown_cyan = styled(CYAN);
         let text = |row: &Vec<Cell>| row.iter().map(|cell| cell.text.as_str()).collect();
         let rows: Vec<String> = rows.iter().map(text).collect();
         self.shown = rows.join("\n");
-        self.highlight = highlight.map(|cell| cell.text.as_str()).collect();
         Ok(())
     }
 
@@ -139,6 +145,7 @@ impl Terminal for Script {
         }
         self.frames.push(self.shown.clone());
         self.selected.push(self.highlight.clone());
+        self.cyan.push(self.shown_cyan.clone());
         let key = self.keys.pop_front().expect("script ran out of keys");
         if key == Key::Tick {
             self.now += timeout.unwrap_or_default();
@@ -501,6 +508,81 @@ fn drills_from_an_input_into_its_child_session() {
     assert_eq!(frames[3], frames[5]);
 }
 
+/// An input whose first request starts two sessions, and whose second does not.
+fn parent_of_two(dir: &TempDir) -> PathBuf {
+    const OTHER: &str = "87654321-1111-2222-3333-444444444444";
+    let launch = |id: &str, second, name: &str, child: &str| {
+        let args = format!(r#""command":"copilot --name {name} -p review""#);
+        let output =
+            format!(r"Resume  copilot --resume={child}\n<shellId: 7 completed with exit code 0>");
+        call(
+            id,
+            second,
+            "bash",
+            &args,
+            &format!(r#""success":true,"result":{{"content":"{output}"}}"#),
+        )
+    };
+    let asked = r#""content":"Reviewing","toolRequests":[{"toolCallId":"a","name":"bash"},{"toolCallId":"b","name":"bash"}]"#;
+    let path = linked_sessions(dir);
+    fs::write(
+        &path,
+        [
+            event("user.message", 0, r#""content":"Implement""#),
+            event("assistant.turn_start", 1, ""),
+            request("one", 2) + &message("one", 2, asked),
+            launch("a", 3, "check", CHILD),
+            launch("b", 4, "gone", OTHER),
+            request("two", 8) + &message("two", 8, r#""phase":"final_answer","content":"Done.""#),
+        ]
+        .concat(),
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn details_list_children_and_open_their_pages() {
+    use Key::*;
+    let dir = TempDir::new();
+    let path = parent_of_two(&dir);
+    let keys = [
+        Enter,
+        Tab,
+        Right,
+        Left,
+        Down,
+        Enter,
+        Char('q'),
+        Left,
+        Char('q'),
+    ];
+    let mut script = Script::new((60, 150), &keys);
+    script.browse(&path);
+    let frames = &script.frames;
+    let page = &frames[1];
+    let order = ["USAGE", "CHILD SESSIONS", "WHAT THE MODEL DID"].map(|title| page.find(title));
+    assert!(order.is_sorted() && order[0].is_some(), "{page}");
+    assert_eq!(
+        line_with(page, "check (12345678)"),
+        "? check (12345678) reviewer 12 1 1 1 5.0s"
+    );
+    assert!(line_with(page, "gone (87654321)").starts_with("? gone (87654321)"));
+    assert!(page.contains("↳ started check") && page.contains("↳ started gone"));
+    assert_eq!(page.matches("↳ started").count(), 2);
+    assert_eq!(line_with(page, "Child   "), "Child ◆◆");
+    let cyan = script.cyan[1].split_whitespace().collect::<Vec<_>>();
+    assert_eq!(cyan.join(" "), "◆◆ ↳ started check↳ started gone");
+
+    assert!(frames[2].contains("› ? check") && frames[2].contains("Right open child"));
+    assert!(frames[3].starts_with("Implement › Input 1: Implement › check (12345678)"));
+    assert!(frames[3].contains("Child reported: No blockers."));
+    assert_eq!(frames[2], frames[4]);
+    assert!(frames[6].contains("Child log unavailable"));
+    assert_eq!(frames[5], frames[7]);
+    assert_eq!(frames[0], frames[8]);
+}
+
 #[test]
 fn commands_after_the_prompt_need_exactly_one_child_id() {
     const OTHER: &str = "87654321-1111-2222-3333-444444444444";
@@ -643,10 +725,14 @@ fn empty_and_invalid_logs_are_errors() {
 fn picker_nests_a_child_and_finds_it_by_id() {
     let dir = TempDir::new();
     linked_sessions(&dir);
-    dir.session(
+    let other = dir.session(
         "other",
         &[event("user.message", 0, r#""content":"Unrelated""#)],
     );
+    // Files written together can share a timestamp, and the newest is selected.
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(1);
+    let file = fs::File::options().write(true).open(other).unwrap();
+    file.set_modified(later).unwrap();
     let mut keys = vec![Key::Char('/')];
     keys.extend(CHILD.to_uppercase().chars().map(Key::Char));
     keys.extend([Key::Enter, Key::Enter]);
@@ -911,6 +997,12 @@ fn text_fits_by_cell_and_breaks_at_words_and_hyphens() {
     assert_eq!(wrap_words("日本語日本", 5), ["日本", "語日", "本"]);
     assert_eq!(wrap_words("日e\u{301}本", 1), ["日", "e\u{301}", "本"]);
     assert_eq!(shorten("日本語 日本語 abc", 10), "日本語…");
+    assert_eq!(
+        wrap_indented("    let total = one", 14),
+        ["    let total", "    = one"]
+    );
+    assert_eq!(wrap_indented("          deep", 8), ["    deep"]);
+    assert_eq!(wrap_indented("   ", 8), [""]);
 }
 
 #[test]
@@ -1190,6 +1282,45 @@ fn arrows_move_between_items_and_scroll_through_long_text() {
 }
 
 #[test]
+fn a_long_input_is_cut_until_expanded() {
+    use Key::*;
+    let frames = |height, count: usize, keys: &[Key]| {
+        let text: Vec<String> = (1..=count).map(|n| format!("Line {n:02}.")).collect();
+        let content = format!(r#""content":"{}""#, text.join("\\n"));
+        let dir = TempDir::new();
+        let path = dir.session("log", &[event("user.message", 0, &content)]);
+        let mut script = Script::new((height, 80), keys);
+        script.browse(&path);
+        script.frames
+    };
+    let short = &frames(60, 10, &[Enter, Char('b'), Char('q')])[1];
+    assert!(short.contains("› YOUR INPUT") && short.contains("Line 10."));
+    assert!(!short.contains("more lines") && !short.contains("Right expand"));
+
+    let long = frames(
+        60,
+        11,
+        &[Enter, Right, Char('b'), Right, Char('b'), Char('q')],
+    );
+    let cut = &long[1];
+    assert!(cut.contains("› ▸ YOUR INPUT") && cut.contains("Right expand"));
+    assert!(cut.contains("│ Line 06.") && !cut.contains("│ Line 07."));
+    assert!(cut.contains("│ … 5 more lines") && cut.contains("USAGE"));
+    let open = &long[2];
+    assert!(open.contains("› ▾ YOUR INPUT") && open.contains("Left collapse"));
+    assert!(open.contains("Line 11.") && !open.contains("more lines"));
+    // Leaving the page and coming back collapses the input again.
+    assert_eq!(&long[4], cut);
+
+    // Collapsing from inside the text returns to its title.
+    let keys = [Enter, Right, PageDown, Left, Left, Char('q')];
+    let inside = frames(20, 60, &keys);
+    assert!(inside[3].contains("› ") && !inside[3].contains("YOUR INPUT"));
+    assert_eq!(inside[4], inside[1]);
+    assert_eq!(inside[5], inside[0]);
+}
+
+#[test]
 fn usage_lines_up_and_shortens_long_values() {
     let usage = r#""usage":{"accounting":{"usageId":"u"},"model":"m","inputTokens":17761965,"outputTokens":62391,"cacheReadTokens":17343728,"duration":1279000,"copilotUsage":{"totalNanoAiu":1361200000000}}"#;
     let skill = |name: &str| event("skill.invoked", 3, &format!(r#""name":"{name}""#));
@@ -1432,4 +1563,43 @@ fn strip_sizes_blocks_by_tokens_and_follows_the_selected_request() {
         assert!(crate::text::cell_width(line) <= 100);
     }
     assert!(strip(&inputs[0], None, 40).is_none());
+}
+
+#[test]
+fn strip_keeps_every_child_under_its_own_tool_calls() {
+    use crate::strip::strip;
+    let mut events = vec![
+        event("user.message", 0, r#""content":"Go""#),
+        event("assistant.turn_start", 1, ""),
+    ];
+    for n in 1..=60 {
+        let step = n.to_string();
+        let ids: Vec<String> = (0..3).map(|i| format!("{n}-{i}")).collect();
+        let asks: Vec<String> = ids
+            .iter()
+            .map(|id| format!(r#"{{"toolCallId":"{id}","name":"bash"}}"#))
+            .collect();
+        let ask = format!(r#""content":"Hm","toolRequests":[{}]"#, asks.join(","));
+        events.push(request(&step, n) + &message(&step, n, &ask));
+        for (i, id) in ids.iter().enumerate() {
+            let command = match n {
+                1 | 60 => r#""command":"copilot --name check -p review""#,
+                _ => r#""command":"ls""#,
+            };
+            let child = format!("{n:08}-1111-2222-3333-{i:012}");
+            let result = format!(
+                r#""success":true,"result":{{"content":"Resume  copilot --resume={child}\n<shellId: 7 completed with exit code 0>"}}"#
+            );
+            events.push(call(id, n, "bash", command, &result));
+        }
+    }
+    let inputs = parse(&events);
+    for current in [0, 59] {
+        let lines = strip(&inputs[0], Some(current), 100).unwrap();
+        let (calls, children) = (&lines[3].0, &lines[4].0);
+        assert_eq!(children.matches('◆').count(), 3, "{children}");
+        for (call, child) in calls.chars().zip(children.chars()) {
+            assert!(child != '◆' || call == '▄', "{calls}\n{children}");
+        }
+    }
 }
