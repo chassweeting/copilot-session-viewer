@@ -1564,3 +1564,42 @@ fn strip_sizes_blocks_by_tokens_and_follows_the_selected_request() {
     }
     assert!(strip(&inputs[0], None, 40).is_none());
 }
+
+#[test]
+fn strip_keeps_every_child_under_its_own_tool_calls() {
+    use crate::strip::strip;
+    let mut events = vec![
+        event("user.message", 0, r#""content":"Go""#),
+        event("assistant.turn_start", 1, ""),
+    ];
+    for n in 1..=60 {
+        let step = n.to_string();
+        let ids: Vec<String> = (0..3).map(|i| format!("{n}-{i}")).collect();
+        let asks: Vec<String> = ids
+            .iter()
+            .map(|id| format!(r#"{{"toolCallId":"{id}","name":"bash"}}"#))
+            .collect();
+        let ask = format!(r#""content":"Hm","toolRequests":[{}]"#, asks.join(","));
+        events.push(request(&step, n) + &message(&step, n, &ask));
+        for (i, id) in ids.iter().enumerate() {
+            let command = match n {
+                1 | 60 => r#""command":"copilot --name check -p review""#,
+                _ => r#""command":"ls""#,
+            };
+            let child = format!("{n:08}-1111-2222-3333-{i:012}");
+            let result = format!(
+                r#""success":true,"result":{{"content":"Resume  copilot --resume={child}\n<shellId: 7 completed with exit code 0>"}}"#
+            );
+            events.push(call(id, n, "bash", command, &result));
+        }
+    }
+    let inputs = parse(&events);
+    for current in [0, 59] {
+        let lines = strip(&inputs[0], Some(current), 100).unwrap();
+        let (calls, children) = (&lines[3].0, &lines[4].0);
+        assert_eq!(children.matches('◆').count(), 3, "{children}");
+        for (call, child) in calls.chars().zip(children.chars()) {
+            assert!(child != '◆' || call == '▄', "{calls}\n{children}");
+        }
+    }
+}

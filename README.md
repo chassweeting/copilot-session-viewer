@@ -140,7 +140,8 @@ their results. It stays at the top as you scroll if the terminal has at least 30
 selected request. Wider blocks mean more tokens, not more time, so a long wait takes no extra room. Widths are square
 roots, to keep small steps visible. Thinking and tool result sizes come from the log where it records them; the others are
 estimated from the length of the text. A `◆` in the **Child** row marks a request whose tool calls started a child session,
-one for each child. It is always the same width, because the child's tokens are not part of this session.
+one for each child. It is always the same width, because the child's tokens are not part of this session. The tool call
+block is widened if needed to fit them.
 
 | Column | Meaning |
 |---|---|

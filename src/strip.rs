@@ -60,6 +60,15 @@ fn length(tokens: u64, scale: f64) -> usize {
     }
 }
 
+impl Group {
+    /// Block length in each lane, with room for a mark per child in the tool calls.
+    fn lengths(&self, scale: f64) -> [usize; LANES.len()] {
+        let mut lengths = self.tokens.map(|tokens| length(tokens, scale));
+        lengths[TOOL_CALL] = lengths[TOOL_CALL].max(self.children);
+        lengths
+    }
+}
+
 /// Lay out the strip, or nothing when there is too little to show or no room.
 /// `current` is the index of the step to mark and keep in view.
 pub fn strip(item: &Input, current: Option<usize>, available: usize) -> Option<Vec<Line>> {
@@ -85,10 +94,7 @@ pub fn strip(item: &Input, current: Option<usize>, available: usize) -> Option<V
 
     // Shrink the blocks to fit, then scroll rather than lose their proportions.
     let mut scale = 2.0;
-    let total = |scale| -> usize {
-        let blocks = groups.iter().flat_map(|group| group.tokens);
-        blocks.map(|tokens| length(tokens, scale)).sum()
-    };
+    let total = |scale| -> usize { groups.iter().flat_map(|group| group.lengths(scale)).sum() };
     while total(scale) > room && scale < 14.0 {
         scale *= 1.2;
     }
@@ -100,17 +106,14 @@ pub fn strip(item: &Input, current: Option<usize>, available: usize) -> Option<V
     let mut at = 0;
     for group in &groups {
         starts.push(at);
-        for (lane, &tokens) in group.tokens.iter().enumerate() {
-            let end = at + length(tokens, scale);
+        for (lane, length) in group.lengths(scale).into_iter().enumerate() {
+            let end = at + length;
             lanes[lane][at..end].fill('▄');
             if group.flagged && lane == TOOL_CALL {
                 lanes[lane][at] = '!';
             }
             if lane == TOOL_CALL {
-                children[at..]
-                    .iter_mut()
-                    .take(group.children)
-                    .for_each(|cell| *cell = CHILD);
+                children[at..at + group.children].fill(CHILD);
             }
             at = end;
         }
