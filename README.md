@@ -1,13 +1,24 @@
 # Copilot Session Viewer
 
+**Left Copilot CLI working on its own? See what it actually did, whether the work was checked, and what it cost.**
+
 Browse your local GitHub Copilot CLI sessions in the terminal: inputs, child sessions, tool calls, tokens, elapsed time
 and warnings. It is read-only. It never runs logged commands, changes logs or sends data anywhere. Logs can contain sensitive text.
 
+**Pick up any past session, including the child sessions it started:**
+
 ![Session list with an expanded parent and its two child sessions](docs/images/session-list.png)
+
+**Confirm that reviews really ran, on which model and for how long, and spot problems such as denied permissions or
+missing skills:**
 
 ![Inputs in one session, with child reviews, a warning, token counts and elapsed times](docs/images/session.png)
 
+**Come back to a long run and see how it ended, what changed, and whether the tests ran after the last edit:**
+
 ![How one input ended: the answer, the files edited, and tests that ran before the last edit](docs/images/ending.png)
+
+**Follow each step the model took, and see where the time, tokens and credits went:**
 
 ![What the model did for one input: a coloured strip of its thinking, messages, tool calls and results, then each request with its tokens, credits and times](docs/images/timeline.png)
 
