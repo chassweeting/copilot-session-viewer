@@ -104,7 +104,8 @@ Below that is what the log shows about the result:
 - **Edited** lists files changed with the editing tools. Changes made by shell commands aren't detected.
 - **Tests**, **Types**, **Lint**, **Formatting**, **Build** and **Other checks** show the last run of each kind of check,
   recognised from the command. `passed` and `failed` appear only when the exit code shows how that check went. The result
-  is `unclear` for commands such as `cargo test | tail`, where the exit code is from `tail`.
+  is `unclear` for commands such as `cargo test | tail`, where the exit code is from `tail`, and for
+  `cd app && cargo test` when the `cd` fails.
 - **Files were edited afterwards** means that the check ran before the last edit, so it may not cover the final version.
 - **Next input** is often the best clue to whether the answer was right.
 

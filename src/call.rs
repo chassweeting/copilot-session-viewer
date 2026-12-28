@@ -45,6 +45,11 @@ pub struct Call {
     pub elapsed: Option<f64>,
     pub outcome: String,
     pub exit: Option<i64>,
+    /// Whether a command such as `cd` reported an error, so that a nonzero exit
+    /// code may not come from the check that ran with it.
+    pub setup_failed: bool,
+    /// The files that an editing tool was asked to change.
+    pub edited: Vec<String>,
     pub verifications: Vec<Verification>,
     /// Estimated from the length of the arguments.
     pub argument_tokens: u64,
@@ -166,14 +171,13 @@ fn call_label(name: &str, args: &Value, context: &CallContext) -> String {
 }
 
 /// The files that a patch adds, changes or deletes.
-fn patched_files(patch: &str, cwd: &str) -> String {
-    let files: Vec<String> = split_lines(patch)
+fn patched_files(patch: &str, cwd: &str) -> Vec<String> {
+    split_lines(patch)
         .into_iter()
         .filter_map(|line| line.strip_prefix("*** ")?.split_once(" File: "))
         .filter(|(change, _)| matches!(*change, "Add" | "Update" | "Delete"))
         .map(|(_, path)| compact_path(&Value::String(path.into()), cwd))
-        .collect();
-    files.join(", ")
+        .collect()
 }
 
 /// The first and last lines of a command or result.
@@ -203,20 +207,23 @@ impl Call {
         let args = parse_args(&data["arguments"]);
         let description = safe_value(&args["description"]);
         let patch = data["arguments"].as_str().unwrap_or("");
-        let files = match name.as_str() {
+        let mut edited = match name.as_str() {
             "apply_patch" => patched_files(patch, &context.cwd),
-            _ => String::new(),
+            "edit" | "create" => vec![compact_path(&args["path"], &context.cwd)],
+            _ => Vec::new(),
         };
+        edited.retain(|path| !path.is_empty());
         let mut call = Call {
             line,
             described: !description.is_empty(),
             label: if !description.is_empty() {
                 description
-            } else if !files.is_empty() {
-                files
+            } else if !edited.is_empty() {
+                edited.join(", ")
             } else {
                 call_label(&name, &args, context)
             },
+            edited,
             command: excerpt(args["command"].as_str().unwrap_or("")),
             argument_tokens: estimated_value_tokens(&data["arguments"]),
             start: when,
@@ -335,6 +342,10 @@ impl Call {
         self.exit = Some(exit);
         self.outcome += &format!(", exit {exit}");
         self.flagged |= exit != 0;
+        let setup_error = re!(
+            r"(?m)^(?:(?:/[^\s]*/)?\w*sh: ?)?(?:(?:line )?\d+: ?)?(?:cd|set|export|tail|tee|cat)(?::\d+)?: "
+        );
+        self.setup_failed = exit != 0 && setup_error.find(output).is_some();
         for check in &self.checks {
             let checker = check.checker;
             let key = RetryKey::Check {

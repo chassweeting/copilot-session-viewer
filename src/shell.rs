@@ -298,7 +298,8 @@ enum Join {
 pub struct ExitMeaning {
     /// Zero means that the command succeeded.
     pub success: bool,
-    /// Anything else means that the command failed.
+    /// Anything else means that the command failed, unless the output has an
+    /// error from a command such as `cd`.
     pub failure: bool,
 }
 
@@ -406,7 +407,7 @@ pub fn commands(script: &str) -> Vec<(Vec<String>, ExitMeaning)> {
                 failure: false,
             }
         } else {
-            exit_meaning(&parts, index)
+            exit_meaning(&parts, index, compound)
         }
     };
     let meanings: Vec<_> = (0..parts.len()).map(meaning).collect();
@@ -417,7 +418,15 @@ pub fn commands(script: &str) -> Vec<(Vec<String>, ExitMeaning)> {
         .collect()
 }
 
-fn exit_meaning(parts: &[(Vec<String>, Join)], index: usize) -> ExitMeaning {
+/// Whether a word sends error messages somewhere other than the output.
+fn hides_errors(word: &str) -> bool {
+    word != "2>&1"
+        && ["2>", "&>", ">&"]
+            .iter()
+            .any(|start| word.starts_with(start))
+}
+
+fn exit_meaning(parts: &[(Vec<String>, Join)], index: usize, compound: bool) -> ExitMeaning {
     // Shell options apply only to the commands after `set`.
     let (mut stops, mut pipefail) = (false, false);
     let mut may_skip = false;
@@ -462,15 +471,24 @@ fn exit_meaning(parts: &[(Vec<String>, Join)], index: usize) -> ExitMeaning {
         }
         break;
     }
+    // These rarely fail, and print an error when they do. `head` isn't one of
+    // them, because it can stop the command that it reads from.
     let minor = |words: &[String]| {
         matches!(
             words[0].as_str(),
-            "cd" | "set" | "export" | "echo" | "tail" | "head" | "tee" | "cat"
-        )
+            "cd" | "set" | "export" | "echo" | "tail" | "tee" | "cat"
+        ) && !words.iter().any(|word| hides_errors(word))
     };
+    // A redirect after a group applies to every command in it.
+    let redirected = |(words, _): &(Vec<String>, Join)| {
+        words
+            .iter()
+            .any(|word| word.contains('>') && word != "2>&1")
+    };
+    let visible = !compound || !parts.iter().any(redirected);
     let mut others = parts.iter().enumerate().filter(|(at, _)| *at != index);
     ExitMeaning {
         success,
-        failure: success && others.all(|(_, (words, _))| minor(words)),
+        failure: success && visible && others.all(|(_, (words, _))| minor(words)),
     }
 }

@@ -189,7 +189,7 @@ fn is_edit(call: &Call) -> bool {
 pub fn edited_files(item: &Input) -> Vec<&str> {
     let mut files = Vec::new();
     for call in item.tools.iter().filter(|call| is_edit(call)) {
-        for file in call.label.split(", ") {
+        for file in call.edited.iter().map(String::as_str) {
             if !files.contains(&file) {
                 files.push(file);
             }
@@ -201,20 +201,20 @@ pub fn edited_files(item: &Input) -> Vec<&str> {
 pub fn checked(item: &Input) -> Vec<Checked> {
     let last_edit = item.tools.iter().rposition(is_edit);
     let mut found: Vec<Checked> = Vec::new();
-    for (step, index) in item
-        .steps
-        .all
-        .iter()
-        .enumerate()
-        .flat_map(|(step, value)| value.calls.iter().map(move |&index| (step, index)))
-    {
+    let steps = item.steps.all.iter().enumerate();
+    let mut calls: Vec<_> = steps
+        .flat_map(|(step, value)| value.calls.iter().map(move |&index| (index, step)))
+        .collect();
+    // A step can hold calls made after those of a later step.
+    calls.sort_unstable();
+    for (index, step) in calls {
         let call = &item.tools[index];
         for check in &call.verifications {
             let result = match call.exit {
                 None if call.end_line.is_some() && !call.succeeded() => "did not run".into(),
                 None => "result not recorded".into(),
                 Some(0) if check.exit.success => "passed".into(),
-                Some(code) if code != 0 && check.exit.failure => {
+                Some(code) if code != 0 && check.exit.failure && !call.setup_failed => {
                     format!("failed (exit code {code})")
                 }
                 Some(_) => "result unclear from the exit code".into(),

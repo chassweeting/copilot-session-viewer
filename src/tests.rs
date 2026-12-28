@@ -893,6 +893,11 @@ fn a_check_passes_only_when_the_exit_code_is_its_own() {
         ("pytest || true", "Tests unclear"),
         ("true || pytest", "Tests unclear"),
         ("(cd app && pytest)", "Tests"),
+        ("(cd app && pytest) 2>&1", "Tests"),
+        ("(cd app && pytest) > log 2>&1", "Tests if zero"),
+        ("cd app && pytest > log 2>&1", "Tests"),
+        ("cd app 2>/dev/null && pytest", "Tests if zero"),
+        ("set -o pipefail; pytest | head", "Tests if zero"),
         ("(set -e); pytest; echo", "Tests unclear"),
         ("true || (cd app && pytest)", "Tests unclear"),
         ("echo $(cd app && pytest)", "Tests unclear"),
@@ -962,6 +967,76 @@ fn ending_shows_the_answer_checks_and_later_edits() {
         "Lint result unclear from the exit code"
     );
     assert_eq!(line_with(&page, "Next input"), "Next input “Still broken”");
+}
+
+#[test]
+fn a_failed_cd_does_not_count_as_a_failed_check() {
+    let run = |output: &str| {
+        let result = format!(
+            r#""success":true,"result":{{"content":"{output}"}},"shellExecution":{{"exitCode":1}}"#
+        );
+        let page = ending(&[
+            event("user.message", 0, r#""content":"Go""#),
+            event("assistant.turn_start", 1, ""),
+            call("a", 2, "bash", r#""command":"cd app && pytest""#, &result),
+        ]);
+        line_with(&page, "Tests")
+    };
+    let unclear = "Tests result unclear from the exit code";
+    let missing = "cd: app: No such file or directory";
+    assert_eq!(run(&format!("/bin/bash: line 1: {missing}")), unclear);
+    assert_eq!(run(&format!("bash: {missing}")), unclear);
+    assert_eq!(run("sh: 1: cd: can't cd to app"), unclear);
+    assert_eq!(run("cd: no such file or directory: app"), unclear);
+    let failed = "Tests failed (exit code 1)";
+    assert_eq!(run("1 failed"), failed);
+    assert_eq!(run(&format!("tests/run.sh: line 9: {missing}")), failed);
+}
+
+#[test]
+fn the_latest_check_is_the_last_one_called_whatever_its_step() {
+    let run = |id: &str, second, turn: u8, code: u8| {
+        let start = format!(
+            r#""turnId":"{turn}","toolName":"bash","toolCallId":"{id}","arguments":{{"command":"pytest"}}"#
+        );
+        let done =
+            format!(r#""toolCallId":"{id}","success":true,"shellExecution":{{"exitCode":{code}}}"#);
+        event("tool.execution_start", second, &start)
+            + &event("tool.execution_complete", second + 1, &done)
+    };
+    let page = ending(&[
+        event("user.message", 0, r#""content":"Go""#),
+        event("assistant.turn_start", 1, ""),
+        run("a", 2, 1, 0),
+        run("b", 4, 2, 0),
+        run("c", 6, 1, 1),
+    ]);
+    assert_eq!(
+        line_with(&page, "Tests"),
+        "Tests failed (exit code 1), last of 3 runs"
+    );
+}
+
+#[test]
+fn edited_files_come_from_paths_rather_than_labels() {
+    let done = r#""success":true,"result":{"content":"ok"}"#;
+    let page = ending(&[
+        event("user.message", 0, r#""content":"Go""#),
+        event("assistant.turn_start", 1, ""),
+        call("a", 2, "create", r#""path":"/w/report, final.md""#, done),
+        call(
+            "b",
+            4,
+            "edit",
+            r#""path":"/w/b.rs","description":"Fix it, now""#,
+            done,
+        ),
+        call("c", 6, "edit", r#""path":"/w/b.rs""#, done),
+    ]);
+    assert_eq!(
+        line_with(&page, "2: "),
+        "Edited 2: /w/report, final.md, /w/b.rs"
+    );
 }
 
 #[test]
