@@ -3,6 +3,7 @@
 mod browse;
 mod call;
 mod detail;
+mod ending;
 mod event;
 mod json;
 mod pattern;
@@ -11,6 +12,8 @@ mod screen;
 mod search;
 mod session;
 mod shell;
+mod step;
+mod strip;
 mod sys;
 mod table;
 #[cfg(test)]

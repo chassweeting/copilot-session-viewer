@@ -11,6 +11,9 @@ pub const BOLD: Attr = 2;
 pub const DIM: Attr = 4;
 pub const CYAN: Attr = 8;
 pub const YELLOW: Attr = 16;
+pub const BLUE: Attr = 32;
+pub const MAGENTA: Attr = 64;
+pub const GREEN: Attr = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -30,6 +33,24 @@ pub enum Key {
     PageDown,
     /// The read timed out, the terminal was resized, or the key is unused.
     Tick,
+}
+
+impl Key {
+    /// The row that this key selects in a list, if it is a movement key.
+    pub fn select(self, selected: usize, rows: usize) -> Option<usize> {
+        const JUMP: usize = 10;
+        let last = rows.checked_sub(1)?;
+        let row = match self {
+            Key::Up | Key::Char('k') => selected.saturating_sub(1),
+            Key::Down | Key::Char('j') => selected + 1,
+            Key::ShiftUp => selected.saturating_sub(JUMP),
+            Key::ShiftDown => selected + JUMP,
+            Key::Char('g') => 0,
+            Key::Char('G') => last,
+            _ => return None,
+        };
+        Some(row.min(last))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

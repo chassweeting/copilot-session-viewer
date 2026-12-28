@@ -9,23 +9,9 @@ use crate::call::{Call, CallContext, match_rechecks, parse_args, shell_id};
 use crate::event::{Event, Signature, elapsed, for_each_event, invalid, signature, user_text};
 use crate::json::Value;
 use crate::shell::{Launch, Launches};
-use crate::text::{number, safe_text, safe_value, seconds, split_lines};
+use crate::step::{INTERRUPTED, Steps, Usage, is_final};
+use crate::text::{estimated_tokens, safe_text, safe_value, seconds, split_lines};
 use crate::time::Stamp;
-
-#[derive(Clone, Debug, Default)]
-pub struct Usage {
-    pub input: Option<u64>,
-    pub output: Option<u64>,
-    pub cache_read: Option<u64>,
-    pub cache_write: Option<u64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum TurnKey {
-    Text(String),
-    Number(i64),
-    Sequence(usize),
-}
 
 /// Details that only a linked child session has.
 #[derive(Clone, Debug, Default)]
@@ -40,18 +26,18 @@ pub struct Child {
 #[derive(Clone, Debug, Default)]
 pub struct Input {
     pub line: usize,
+    /// Whether this is the prompt of a subagent in the same log.
+    pub subagent: bool,
     pub text: String,
     pub quoted_text: String,
     pub start: Option<Stamp>,
     pub end: Option<Stamp>,
     pub models: Vec<String>,
     pub skills: Vec<String>,
-    pub usage: Vec<Usage>,
     pub tools: Vec<Call>,
-    /// Indexes into `tools`, grouped by assistant turn.
-    pub turns: Vec<Vec<usize>>,
-    turn_keys: HashMap<TurnKey, usize>,
-    pub events: Vec<(usize, String)>,
+    pub steps: Steps,
+    /// Estimated from the length of the message.
+    pub prompt_tokens: u64,
     pub warnings: BTreeSet<String>,
     pub children: Vec<Launch>,
     pub last: Option<Stamp>,
@@ -69,11 +55,13 @@ fn or_unknown(text: String, fallback: &str) -> String {
     }
 }
 
-fn is_final(data: &Value) -> bool {
-    matches!(data["phase"].as_str(), Some("final_answer" | "final"))
-}
-
 impl Input {
+    /// Whether an event answers this input, rather than being the work of a
+    /// subagent that it started.
+    pub fn owns(&self, from_subagent: bool) -> bool {
+        self.subagent || !from_subagent
+    }
+
     fn observe_time(&mut self, when: Option<Stamp>, kind: &str) {
         if when.is_some() && when >= self.last {
             self.last = when;
@@ -88,19 +76,10 @@ impl Input {
         fallback_turn: Option<usize>,
     ) -> usize {
         let index = self.tools.len();
-        self.tools
-            .push(Call::start(&event.data, event.line, event.when, context));
-        let turn = &event.data["turnId"];
-        let key = match (turn.as_str(), turn.as_i64()) {
-            (Some(text), _) => TurnKey::Text(text.into()),
-            (None, Some(number)) => TurnKey::Number(number),
-            _ => TurnKey::Sequence(fallback_turn.unwrap_or(event.line)),
-        };
-        let group = *self.turn_keys.entry(key).or_insert(self.turns.len());
-        if group == self.turns.len() {
-            self.turns.push(Vec::new());
-        }
-        self.turns[group].push(index);
+        let mut call = Call::start(&event.data, event.line, event.when, context);
+        call.subagent = event.subagent;
+        self.tools.push(call);
+        self.steps.add_call(event, index, fallback_turn);
         index
     }
 
@@ -111,14 +90,19 @@ impl Input {
         }
     }
 
-    fn add_usage(&mut self, usage: &Value) {
-        self.usage.push(Usage {
-            input: usage["inputTokens"].as_u64(),
-            output: usage["outputTokens"].as_u64(),
-            cache_read: usage["cacheReadTokens"].as_u64(),
-            cache_write: usage["cacheWriteTokens"].as_u64(),
-        });
-        self.add_model(&usage["model"]);
+    fn add_usage(&mut self, event: &Event) {
+        self.steps.add_usage(event);
+        self.add_model(&event.data["usage"]["model"]);
+    }
+
+    /// Record a loaded skill, unless a tool call already shows it.
+    fn add_skill(&mut self, event: &Event) {
+        let name = or_unknown(safe_value(&event.data["name"]), "unknown skill");
+        let shown = |call: &Call| call.name == "skill" && call.label == name;
+        if !self.tools.iter().any(shown) {
+            self.steps.add_note(event, format!("Skill loaded: {name}"));
+        }
+        self.skills.push(name);
     }
 
     fn warn(&mut self, message: impl Into<String>) {
@@ -127,10 +111,15 @@ impl Input {
 
     /// A token total, or `None` when any usage record lacks that count.
     pub fn total(&self, count: impl Fn(&Usage) -> Option<u64>) -> Option<u64> {
-        if self.usage.is_empty() {
+        if self.requests() == 0 {
             return None;
         }
-        self.usage.iter().map(count).sum()
+        self.steps.usage().map(count).sum()
+    }
+
+    /// The number of requests that have a usage record.
+    pub fn requests(&self) -> usize {
+        self.steps.usage().count()
     }
 
     pub fn elapsed(&self) -> Option<f64> {
@@ -199,9 +188,11 @@ impl Reader {
         let current = self.inputs.len();
         let mut input = Input {
             line: event.line,
+            subagent: event.subagent,
             text,
             quoted_text: event.data["content"].as_str().unwrap_or("").into(),
             start: event.when,
+            prompt_tokens: estimated_tokens(event.data["content"].as_str().unwrap_or("")),
             ..Input::default()
         };
         if event.when.is_none() {
@@ -238,9 +229,6 @@ impl Reader {
             if interaction.is_none() {
                 active.warn("Some events are attributed by sequence, not interaction ID.");
             }
-            active
-                .events
-                .push((event.line, "Assistant turn started".into()));
         }
         self.linked_turn = interaction.and(self.active);
         self.observe_time(self.linked_turn, event);
@@ -338,15 +326,12 @@ impl Reader {
         owner: usize,
         timing_owner: Option<usize>,
     ) {
-        let Event {
-            line, data, when, ..
-        } = event;
-        let (line, when) = (*line, *when);
+        let Event { data, when, .. } = event;
+        let when = *when;
         let is_active = self.active == Some(owner);
         let item = &mut self.inputs[owner];
         match event.kind.as_str() {
             "assistant.turn_end" => {
-                item.events.push((line, "Assistant turn ended".into()));
                 if is_active {
                     self.active = None;
                     self.linked_turn = None;
@@ -354,14 +339,14 @@ impl Reader {
             }
             "assistant.message" => {
                 item.add_model(&data["model"]);
-                if !is_final(data) || timing_owner.is_none() {
+                item.steps.add_message(event);
+                if !is_final(data) || timing_owner.is_none() || !item.owns(event.subagent) {
                     return;
                 }
                 if item.end.is_none() && when.is_some() && when >= item.start {
                     item.end = when;
                 }
                 item.interrupted = false;
-                item.events.push((line, "Final answer recorded".into()));
                 if when.is_none() {
                     item.warn("Final answer timestamp unavailable or lacks a timezone.");
                 } else if when < item.start {
@@ -369,27 +354,11 @@ impl Reader {
                 }
             }
             "session.usage_record" => {
-                let usage = &data["usage"];
-                if !usage.is_object() {
+                if !data["usage"].is_object() {
                     item.warn("A usage record has no usable usage data.");
                     return;
                 }
-                item.add_usage(usage);
-                let model = or_unknown(safe_value(&usage["model"]), "unknown model");
-                let effort = safe_value(&usage["reasoningEffort"]);
-                let effort = if effort.is_empty() {
-                    effort
-                } else {
-                    format!(" ({effort})")
-                };
-                item.events.push((
-                    line,
-                    format!(
-                        "Model request: {model}{effort}; input {}, output {} tokens",
-                        number(usage["inputTokens"].as_u64()),
-                        number(usage["outputTokens"].as_u64())
-                    ),
-                ));
+                item.add_usage(event);
                 if interaction.is_none() {
                     item.warn(
                         "Usage records without interaction IDs are attributed to the active turn.",
@@ -412,9 +381,7 @@ impl Reader {
                 }
             }
             "skill.invoked" | "skill.invoked_ref" => {
-                let name = or_unknown(safe_value(&data["name"]), "unknown skill");
-                item.events.push((line, format!("Skill invoked: {name}")));
-                item.skills.push(name);
+                item.add_skill(event);
             }
             "abort" => {
                 if timing_owner.is_some() {
@@ -423,7 +390,7 @@ impl Reader {
                     item.end = None;
                 }
                 item.warn("An abort was recorded.");
-                item.events.push((line, "Abort recorded".into()));
+                item.steps.add_note(event, INTERRUPTED.into());
             }
             _ => {}
         }
@@ -447,7 +414,7 @@ impl Reader {
             if item.end.is_none() && !item.interrupted {
                 item.warn("No timestamped final answer was linked to this input.");
             }
-            if item.usage.is_empty() {
+            if item.requests() == 0 {
                 item.warn("No model usage records were attributed to this input.");
             } else if item.total(|u| u.input).is_none() || item.total(|u| u.output).is_none() {
                 item.warn("Token totals are incomplete in at least one usage record.");
@@ -505,6 +472,7 @@ impl ChildReader {
             kind,
             data,
             when,
+            ..
         } = event;
         let child = item.child.get_or_insert_default();
         if *line == 1 && (kind != "session.start" || data["sessionId"] != *child.session) {
@@ -532,7 +500,8 @@ impl ChildReader {
             "session.shutdown" => item.end = *when,
             "assistant.turn_start" => self.active_turn = Some(*line),
             "assistant.turn_end" | "user.message" => self.active_turn = None,
-            "session.usage_record" if data["usage"].is_object() => item.add_usage(&data["usage"]),
+            "session.usage_record" if data["usage"].is_object() => item.add_usage(event),
+            "assistant.message" => item.steps.add_message(event),
             "tool.execution_start" => {
                 let tool = item.start_call(event, &self.context, self.active_turn);
                 if let Some(id) = data["toolCallId"].as_str().filter(|id| !id.is_empty()) {
@@ -548,10 +517,7 @@ impl ChildReader {
                     None => item.warn(format!("L{line}: completion without a matching start.")),
                 }
             }
-            "skill.invoked" | "skill.invoked_ref" => {
-                let name = or_unknown(safe_value(&data["name"]), "unknown skill");
-                item.skills.push(name);
-            }
+            "skill.invoked" | "skill.invoked_ref" => item.add_skill(event),
             _ => {}
         }
         Ok(())

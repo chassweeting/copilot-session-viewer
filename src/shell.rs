@@ -282,3 +282,213 @@ pub fn check_scopes(command: &str) -> Vec<Check> {
     }
     checks
 }
+
+/// How a command is joined to the one after it.
+#[derive(Clone, Copy, PartialEq)]
+enum Join {
+    And,
+    Or,
+    Pipe,
+    Next,
+    Background,
+}
+
+/// What a script's exit code says about one of its commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExitMeaning {
+    /// Zero means that the command succeeded.
+    pub success: bool,
+    /// Anything else means that the command failed, unless the output has an
+    /// error from a command such as `cd`.
+    pub failure: bool,
+}
+
+/// The simple commands in a script, and what its exit code says about each.
+/// Quoted text is kept together, and nothing after a here-document is read.
+pub fn commands(script: &str) -> Vec<(Vec<String>, ExitMeaning)> {
+    let mut parts: Vec<(Vec<String>, Join)> = Vec::new();
+    let (mut words, mut word) = (Vec::new(), String::new());
+    let mut quote = None;
+    let mut truncated = false;
+    let (mut compound, mut hidden) = (false, false);
+    let mut chars = script.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && quote != Some('\'') {
+            if let Some(next) = chars.next().filter(|&next| next != '\n') {
+                word.push(next);
+            }
+            continue;
+        }
+        if quote.is_some() {
+            if quote == Some(c) {
+                quote = None;
+            } else {
+                word.push(c);
+            }
+            continue;
+        }
+        let twice = chars.peek() == Some(&c);
+        let join = match c {
+            '\'' | '"' => {
+                quote = Some(c);
+                continue;
+            }
+            '#' if word.is_empty() => {
+                while chars.next_if(|&next| next != '\n').is_some() {}
+                continue;
+            }
+            '<' if twice => {
+                truncated = true;
+                break;
+            }
+            '&' if twice => Join::And,
+            '|' if twice => Join::Or,
+            '|' => Join::Pipe,
+            // `2>&1` and `&>file` redirect rather than separate commands.
+            '&' if word.ends_with(['>', '<']) || chars.peek() == Some(&'>') => {
+                word.push(c);
+                continue;
+            }
+            '&' => Join::Background,
+            ';' | '\n' => Join::Next,
+            '(' | '`' => {
+                compound = true;
+                // `$(…)`, `<(…)` and `f()` hide the exit code of what they run.
+                hidden |= c == '`' || !word.is_empty();
+                continue;
+            }
+            ')' => continue,
+            _ if c.is_whitespace() => {
+                if !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+                continue;
+            }
+            _ => {
+                word.push(c);
+                continue;
+            }
+        };
+        if matches!(join, Join::And | Join::Or) {
+            chars.next();
+        }
+        if !word.is_empty() {
+            words.push(std::mem::take(&mut word));
+        }
+        if !words.is_empty() {
+            parts.push((std::mem::take(&mut words), join));
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    if !words.is_empty() {
+        parts.push((words, Join::Next));
+    }
+
+    if truncated {
+        // Stands for whatever follows the here-document.
+        parts.push((vec!["<<".into()], Join::Next));
+    }
+    // Groups, conditions and loops aren't parsed, so inside a script that has
+    // them only an unbroken `&&` list shows that every command ran and succeeded.
+    compound |= parts.iter().any(|(words, _)| {
+        matches!(
+            words[0].as_str(),
+            "{" | "if" | "for" | "while" | "until" | "case" | "select" | "function"
+        )
+    });
+    let last = parts.len().saturating_sub(1);
+    hidden |= compound && parts[..last].iter().any(|(_, join)| *join != Join::And);
+    let meaning = |index| {
+        if hidden {
+            ExitMeaning {
+                success: false,
+                failure: false,
+            }
+        } else {
+            exit_meaning(&parts, index, compound)
+        }
+    };
+    let meanings: Vec<_> = (0..parts.len()).map(meaning).collect();
+    parts
+        .into_iter()
+        .map(|(words, _)| words)
+        .zip(meanings)
+        .collect()
+}
+
+/// Whether a word sends error messages somewhere other than the output.
+fn hides_errors(word: &str) -> bool {
+    word != "2>&1"
+        && ["2>", "&>", ">&"]
+            .iter()
+            .any(|start| word.starts_with(start))
+}
+
+fn exit_meaning(parts: &[(Vec<String>, Join)], index: usize, compound: bool) -> ExitMeaning {
+    // Shell options apply only to the commands after `set`.
+    let (mut stops, mut pipefail) = (false, false);
+    let mut may_skip = false;
+    for (at, (words, join)) in parts[..index].iter().enumerate() {
+        if matches!(words[0].as_str(), "exit" | "return" | "exec") {
+            let code = words.get(1).and_then(|code| code.parse::<u8>().ok());
+            may_skip |= code.unwrap_or(0) == 0;
+        }
+        if words[0] != "set" {
+            continue;
+        }
+        let certain = (at == 0 || matches!(parts[at - 1].1, Join::Next | Join::Background))
+            && matches!(join, Join::Next | Join::And);
+        for pair in words.windows(2) {
+            let on = certain && !pair[0].starts_with('+');
+            match pair[1].as_str() {
+                "pipefail" => pipefail = on,
+                "errexit" => stops = on,
+                word if word.starts_with('-') && word.contains('e') => stops = certain,
+                word if word.starts_with('+') && word.contains('e') => stops = false,
+                _ => {}
+            }
+        }
+    }
+    let joins = parts[..index].iter().rev().map(|(_, join)| *join);
+    let before = joins.into_iter().find(|join| *join != Join::Pipe);
+    let mut success = !may_skip && before != Some(Join::Or);
+    let mut in_list = before == Some(Join::And);
+    let last = parts.len() - 1;
+    for (at, (_, join)) in parts.iter().enumerate().skip(index) {
+        match join {
+            Join::Background => success = false,
+            _ if at == last => {}
+            Join::And => {
+                in_list = true;
+                continue;
+            }
+            Join::Pipe if pipefail => continue,
+            // `set -e` ignores a failure before the last command of an `&&` list.
+            Join::Next if stops && !in_list => {}
+            _ => success = false,
+        }
+        break;
+    }
+    // These rarely fail, and print an error when they do. `head` isn't one of
+    // them, because it can stop the command that it reads from.
+    let minor = |words: &[String]| {
+        matches!(
+            words[0].as_str(),
+            "cd" | "set" | "export" | "echo" | "tail" | "tee" | "cat"
+        ) && !words.iter().any(|word| hides_errors(word))
+    };
+    // A redirect after a group applies to every command in it.
+    let redirected = |(words, _): &(Vec<String>, Join)| {
+        words
+            .iter()
+            .any(|word| word.contains('>') && word != "2>&1")
+    };
+    let visible = !compound || !parts.iter().any(redirected);
+    let mut others = parts.iter().enumerate().filter(|(at, _)| *at != index);
+    ExitMeaning {
+        success,
+        failure: success && visible && others.all(|(_, (words, _))| minor(words)),
+    }
+}

@@ -47,9 +47,9 @@ impl Drop for TempDir {
 
 /// One log line; `data` is the inside of a JSON object.
 fn event(kind: &str, second: usize, data: &str) -> String {
-    format!(
-        "{{\"type\":\"{kind}\",\"timestamp\":\"2026-01-01T00:00:{second:02}Z\",\"data\":{{{data}}}}}\n"
-    )
+    let (hours, minutes, seconds) = (second / 3600, second / 60 % 60, second % 60);
+    let time = format!("{hours:02}:{minutes:02}:{seconds:02}");
+    format!("{{\"type\":\"{kind}\",\"timestamp\":\"2026-01-01T{time}Z\",\"data\":{{{data}}}}}\n")
 }
 
 /// Start and completion of one tool call.
@@ -277,6 +277,48 @@ fn only_a_matching_successful_recheck_clears_a_warning() {
 }
 
 #[test]
+fn a_recorded_exit_code_counts_without_a_status_line() {
+    let check = |id: &str, second, code: u8, output: &str| {
+        let result = format!(
+            r#""success":true,"result":{{"content":"{output}"}},"shellExecution":{{"exitCode":{code}}}"#
+        );
+        call(
+            id,
+            second,
+            "bash",
+            r#""command":"ruff check a.py""#,
+            &result,
+        )
+    };
+    let mut events = vec![
+        event("user.message", 0, r#""content":"Lint""#),
+        event("assistant.turn_start", 1, ""),
+        check("a", 2, 1, "Found 1 error."),
+    ];
+    let failed = &parse(&events)[0].tools[0];
+    assert!(failed.flagged);
+    assert_eq!(failed.outcome, "tool completed, exit 1");
+    assert_eq!(failed.issue, "Lint: no passing recheck found");
+    events.push(check("b", 4, 0, "All checks passed!"));
+    assert!(!parse(&events)[0].tools[0].flagged);
+}
+
+#[test]
+fn argument_size_covers_the_whole_text_in_either_form() {
+    let long = "x".repeat(8000);
+    for args in [format!(r#"{{"command":"{long}"}}"#), format!(r#""{long}""#)] {
+        let data = format!(r#""toolName":"bash","toolCallId":"a","arguments":{args}"#);
+        let input = &parse(&[
+            event("user.message", 0, r#""content":"Go""#),
+            event("assistant.turn_start", 1, ""),
+            event("tool.execution_start", 2, &data),
+        ])[0];
+        let tokens = input.tools[0].argument_tokens;
+        assert!((2000..2010).contains(&tokens), "{tokens}");
+    }
+}
+
+#[test]
 fn denied_calls_do_not_expose_the_raw_error() {
     let denied = r#""success":false,"error":{"code":"denied","message":"Permission denied because no interactive user response was available. private detail"}"#;
     let input = &parse(&[
@@ -286,6 +328,158 @@ fn denied_calls_do_not_expose_the_raw_error() {
     ])[0];
     assert_eq!(input.tools[0].fields()[3], "Permission required");
     assert!(!input.tools[0].diagnostic.contains("private detail"));
+    assert!(input.tools[0].result.is_empty());
+}
+
+/// A model request that read 900 of its 1,000 input tokens from the cache.
+fn request(id: &str, second: usize) -> String {
+    let data = format!(
+        r#""usage":{{"accounting":{{"usageId":"{id}"}},"model":"m","inputTokens":1000,"outputTokens":20,"cacheReadTokens":900,"reasoningTokens":7,"duration":1500,"copilotUsage":{{"totalNanoAiu":2500000000}}}}"#
+    );
+    event("session.usage_record", second, &data)
+}
+
+fn message(id: &str, second: usize, rest: &str) -> String {
+    let data = format!(r#""apiCallId":"{id}",{rest}"#);
+    event("assistant.message", second, &data)
+}
+
+fn timeline_log() -> [String; 9] {
+    [
+        event("user.message", 0, r#""content":"Go""#),
+        event("assistant.turn_start", 1, ""),
+        request("one", 2),
+        message("one", 3, r#""content":"I will **fix** the parser.""#),
+        message(
+            "one",
+            3,
+            r#""content":"","toolRequests":[{"toolCallId":"a","name":"bash"},{"toolCallId":"b","name":"apply_patch"}]"#,
+        ),
+        call(
+            "a",
+            4,
+            "bash",
+            r#""command":"cd /work && make check""#,
+            r#""success":true,"result":{"content":"all good\n<exited with exit code 0>"}"#,
+        ),
+        event(
+            "tool.execution_start",
+            6,
+            r#""toolName":"apply_patch","toolCallId":"b","arguments":"*** Begin Patch\n*** Update File: src/a.rs\n*** Add File: src/b.rs\n""#,
+        ),
+        event(
+            "tool.execution_complete",
+            9,
+            r#""toolCallId":"b","success":true,"result":{"content":"Done"}"#,
+        ),
+        request("two", 10) + &message("two", 11, r#""phase":"final_answer","content":"Fixed.""#),
+    ]
+}
+
+/// The line of a frame that contains `text`, with single spaces.
+fn line_with(frame: &str, text: &str) -> String {
+    let line = frame.lines().find(|line| line.contains(text));
+    let words = line.unwrap_or_else(|| panic!("no {text:?} in:\n{frame}"));
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn timeline_shows_what_each_request_did_and_used() {
+    use Key::*;
+    let dir = TempDir::new();
+    let path = dir.session("log", &timeline_log());
+    let keys = [
+        Enter,
+        Tab,
+        Right,
+        Right,
+        Right,
+        Left,
+        Left,
+        Left,
+        Char('b'),
+        Char('q'),
+    ];
+    let mut script = Script::new((60, 150), &keys);
+    script.browse(&path);
+    let page = &script.frames[1];
+    assert!(page.contains("2 requests · 5.0 credits · model 3.0s"));
+    assert!(line_with(page, "Cached  ").starts_with("Cached 1,800 90.0% ██"));
+    assert_eq!(
+        line_with(page, "I will fix"),
+        "▸ 1 “I will fix the parser.” 900 100 20 2.5 1.5s 5.0s"
+    );
+    assert!(page.contains("2 tools: Ran make check · Edited src/a.rs, src/b.rs"));
+    assert_eq!(
+        line_with(page, "Final answer:"),
+        "▸ 2 Final answer: “Fixed.” 900 100 20 2.5 1.5s"
+    );
+
+    let opened = &script.frames[3];
+    assert!(opened.contains("I will **fix** the parser."));
+    assert!(opened.contains("7 reasoning tokens, not readable in the log"));
+    assert!(!opened.contains("all good"));
+    let inspected = &script.frames[5];
+    assert!(inspected.contains("cd /work && make check"));
+    assert!(inspected.contains("all good"));
+    assert_eq!(&script.frames[2], &script.frames[8]);
+}
+
+#[test]
+fn narrow_timeline_drops_columns_before_the_description() {
+    use Key::*;
+    let dir = TempDir::new();
+    let path = dir.session("log", &timeline_log());
+    for (width, titles) in [
+        (70, "# Did Cached New in Model Tools"),
+        (52, "# Did Cached"),
+        (34, "# Did"),
+    ] {
+        let mut script = Script::new((70, width), &[Enter, Char('b'), Char('q')]);
+        script.browse(&path);
+        assert_eq!(line_with(&script.frames[1], "# "), titles);
+        assert!(script.frames[1].contains("Final answer:"));
+    }
+}
+
+#[test]
+fn a_message_joins_only_the_usage_record_with_its_request_id() {
+    let asks = r#""content":"First","toolRequests":[{"toolCallId":"a","name":"view"}]"#;
+    let input = &parse(&[
+        event("user.message", 0, r#""content":"Go""#),
+        event("assistant.turn_start", 1, ""),
+        message("one", 2, asks),
+        event("assistant.message", 3, r#""content":"No request ID""#),
+        request("one", 4),
+        call("a", 5, "view", r#""path":"a""#, r#""success":true"#),
+    ])[0];
+    let steps = &input.steps.all;
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].message, ["First"]);
+    assert_eq!(steps[0].usage.as_ref().unwrap().new_input(), Some(100));
+    assert_eq!(steps[0].calls, [0]);
+    assert_eq!(steps[1].message, ["No request ID"]);
+    assert!(steps[1].usage.is_none());
+}
+
+#[test]
+fn timeline_groups_calls_that_no_request_claims() {
+    let done = r#""success":true"#;
+    let input = &parse(&[
+        event("user.message", 0, r#""content":"Go""#),
+        event("assistant.turn_start", 1, ""),
+        message("old", 2, r#""content":"Looking""#),
+        call("a", 3, "view", r#""path":"a""#, done),
+        call("b", 5, "view", r#""path":"b""#, done),
+        event("abort", 8, ""),
+    ])[0];
+    let steps = &input.steps.all;
+    assert_eq!(steps.len(), 3);
+    assert!(steps[0].is_request && steps[0].usage.is_none());
+    assert_eq!(steps[1].calls, [0, 1]);
+    assert_eq!(steps[1].tool_time(&input.tools), Some(3.0));
+    assert_eq!(steps[2].note, "Interrupted");
+    assert_eq!(input.total(|u| u.input), None);
 }
 
 #[test]
@@ -302,8 +496,8 @@ fn drills_from_an_input_into_its_child_session() {
     assert!(frames[1].contains("└─ check (12345678)"));
     assert!(frames[3].starts_with("Implement › check (12345678)"));
     assert!(frames[3].contains("› ▸ Child reported: No blockers."));
-    assert!(!frames[3].contains("Final detail."));
-    assert!(frames[4].contains("Final detail."));
+    assert!(!frames[3].contains("Recorded at L"));
+    assert!(frames[4].contains("Recorded at L"));
     assert_eq!(frames[3], frames[5]);
 }
 
@@ -599,6 +793,55 @@ fn picker_moves_by_a_page_and_stops_at_the_ends() {
 }
 
 #[test]
+fn both_lists_jump_ten_rows_and_to_either_end() {
+    use Key::*;
+    let dir = TempDir::new();
+    let input = |n: usize| event("user.message", n, &format!(r#""content":"Job {n:02}""#));
+    let keys = [
+        ShiftDown,
+        ShiftDown,
+        ShiftDown,
+        ShiftUp,
+        Char('g'),
+        Char('G'),
+        Char('g'),
+        ShiftUp,
+        Char('/'),
+        ShiftDown,
+        Esc,
+        Char('q'),
+    ];
+    let expected = [0, 10, 20, 24, 14, 0, 24, 0, 0, 0, 10];
+    let job = |row: &str| row[row.find("Job").unwrap() + 4..][..2].parse().unwrap();
+
+    let path = dir.session("log", &(0..25).map(input).collect::<Vec<_>>());
+    let mut script = Script::new((40, 120), &keys);
+    script.browse(&path);
+    let rows: Vec<usize> = script.selected[..11].iter().map(|row| job(row)).collect();
+    assert_eq!(rows, expected);
+
+    let dir = TempDir::new();
+    for n in 0..25 {
+        dir.session(&format!("{n:02}"), &[input(n)]);
+    }
+    let mut script = Script::new((40, 120), &keys);
+    choose_session(
+        &mut Screen::new(&mut script).unwrap(),
+        &dir.0,
+        &mut SessionCache::default(),
+        None,
+        &mut PickerFilter::default(),
+    )
+    .unwrap();
+    // Sessions are in order of modification, so compare places in the list.
+    let frame = script.frames[0].lines();
+    let listed: Vec<usize> = frame.filter(|line| line.contains("Job")).map(job).collect();
+    let place = |row: &String| listed.iter().position(|&n| n == job(row)).unwrap();
+    let rows: Vec<usize> = script.selected[..11].iter().map(place).collect();
+    assert_eq!(rows, expected);
+}
+
+#[test]
 fn picker_search_edits_the_old_filter_and_escape_restores_it() {
     let mut keys = typed("/qui");
     keys.extend([Key::Enter, Key::Down]);
@@ -668,4 +911,525 @@ fn text_fits_by_cell_and_breaks_at_words_and_hyphens() {
     assert_eq!(wrap_words("日本語日本", 5), ["日本", "語日", "本"]);
     assert_eq!(wrap_words("日e\u{301}本", 1), ["日", "e\u{301}", "本"]);
     assert_eq!(shorten("日本語 日本語 abc", 10), "日本語…");
+}
+
+#[test]
+fn a_check_passes_only_when_the_exit_code_is_its_own() {
+    use crate::ending::verifications;
+    let found = |command: &str| {
+        let checks = verifications(command).into_iter().map(|check| {
+            let certain = match (check.exit.success, check.exit.failure) {
+                (true, true) => "",
+                (true, false) => " if zero",
+                _ => " unclear",
+            };
+            format!("{}{certain}", check.kind)
+        });
+        checks.collect::<Vec<_>>().join(", ")
+    };
+    for (command, expected) in [
+        ("cd app && cargo test --quiet 2>&1", "Tests"),
+        ("cargo test 2>&1 | tail -5", "Tests unclear"),
+        ("set -o pipefail; cargo test | tail", "Tests"),
+        ("cargo test | tail; set -o pipefail", "Tests unclear"),
+        ("pytest; echo done", "Tests unclear"),
+        ("pytest &", "Tests unclear"),
+        ("set -e\npytest\necho done", "Tests"),
+        ("pytest; set -e", "Tests unclear"),
+        ("set -e; set +e; pytest; echo", "Tests unclear"),
+        ("set -e; pytest && echo ok; echo", "Tests unclear"),
+        ("set -e; cd app && pytest; echo", "Tests unclear"),
+        ("pytest || true", "Tests unclear"),
+        ("true || pytest", "Tests unclear"),
+        ("(cd app && pytest)", "Tests"),
+        ("(cd app && pytest) 2>&1", "Tests"),
+        ("(cd app && pytest) > log 2>&1", "Tests if zero"),
+        ("cd app && pytest > log 2>&1", "Tests"),
+        ("cd app 2>/dev/null && pytest", "Tests if zero"),
+        ("set -o pipefail; pytest | head", "Tests if zero"),
+        ("(set -e); pytest; echo", "Tests unclear"),
+        ("true || (cd app && pytest)", "Tests unclear"),
+        ("echo $(cd app && pytest)", "Tests unclear"),
+        ("set -e\nif x; then\npytest\nfi", "Tests unclear"),
+        ("test -d app || exit 0; pytest", "Tests unclear"),
+        ("test -d app || exit 1; pytest", "Tests if zero"),
+        ("false && set -e; pytest; echo", "Tests unclear"),
+        ("pytest - <<EOF\nx\nEOF\ntrue", "Tests unclear"),
+        (
+            "A=1 .venv/bin/python -m pytest -q && ruff check .",
+            "Tests if zero, Lint if zero",
+        ),
+        (
+            "pnpm --filter @a/b run typecheck && pnpm exec prettier --check x",
+            "Types if zero, Formatting if zero",
+        ),
+        ("make -C tests lint", "Lint"),
+        ("./host-check.sh", "Other checks"),
+        ("scripts/build-latest.sh", "Build"),
+        ("grep -r pytest . && test -f 'a; pytest'", ""),
+        ("cat > x <<EOF\npytest\nEOF", ""),
+        ("pytest --version", ""),
+    ] {
+        assert_eq!(found(command), expected, "{command}");
+    }
+}
+
+/// The part of the first detail page that says how the input ended.
+fn ending(events: &[String]) -> String {
+    let dir = TempDir::new();
+    let path = dir.session("log", events);
+    let mut script = Script::new((60, 120), &[Key::Enter, Key::Char('b'), Key::Char('q')]);
+    script.browse(&path);
+    let page = script.frames[1].split("HOW IT ENDED").nth(1).unwrap();
+    page.split("\n\n").next().unwrap().into()
+}
+
+#[test]
+fn ending_shows_the_answer_checks_and_later_edits() {
+    let done = r#""success":true,"result":{"content":"ok"},"shellExecution":{"exitCode":0}"#;
+    let failed = r#""success":true,"result":{"content":"no"},"shellExecution":{"exitCode":1}"#;
+    let edited = r#""success":true,"result":{"content":"ok"}"#;
+    let page = ending(&[
+        event("user.message", 0, r#""interactionId":"i","content":"Go""#),
+        event("assistant.turn_start", 1, r#""interactionId":"i""#),
+        call("a", 2, "bash", r#""command":"pytest""#, failed),
+        call("b", 3, "bash", r#""command":"pytest""#, done),
+        call("c", 4, "edit", r#""path":"/w/a.rs""#, edited),
+        call("d", 5, "bash", r#""command":"mypy ." "#, failed),
+        call("e", 6, "bash", r#""command":"ruff check . | tail" "#, done),
+        request("two", 7) + &message("two", 8, r#""phase":"final_answer","content":"Fixed.""#),
+        event("user.message", 20, r#""content":"Still broken""#),
+    ]);
+    assert_eq!(
+        line_with(&page, "Final"),
+        "Final answer after 1 request and 8.0s"
+    );
+    assert_eq!(line_with(&page, "Answer "), "Answer Fixed.");
+    assert_eq!(line_with(&page, "Edited"), "Edited 1: /w/a.rs");
+    assert_eq!(
+        line_with(&page, "Tests"),
+        "Tests passed, last of 2 runs. Files were edited afterwards"
+    );
+    assert_eq!(line_with(&page, "Types"), "Types failed (exit code 1)");
+    assert_eq!(
+        line_with(&page, "Lint"),
+        "Lint result unclear from the exit code"
+    );
+    assert_eq!(line_with(&page, "Next input"), "Next input “Still broken”");
+}
+
+#[test]
+fn a_failed_cd_does_not_count_as_a_failed_check() {
+    let run = |output: &str| {
+        let result = format!(
+            r#""success":true,"result":{{"content":"{output}"}},"shellExecution":{{"exitCode":1}}"#
+        );
+        let page = ending(&[
+            event("user.message", 0, r#""content":"Go""#),
+            event("assistant.turn_start", 1, ""),
+            call("a", 2, "bash", r#""command":"cd app && pytest""#, &result),
+        ]);
+        line_with(&page, "Tests")
+    };
+    let unclear = "Tests result unclear from the exit code";
+    let missing = "cd: app: No such file or directory";
+    assert_eq!(run(&format!("/bin/bash: line 1: {missing}")), unclear);
+    assert_eq!(run(&format!("bash: {missing}")), unclear);
+    assert_eq!(run("sh: 1: cd: can't cd to app"), unclear);
+    assert_eq!(run("cd: no such file or directory: app"), unclear);
+    let failed = "Tests failed (exit code 1)";
+    assert_eq!(run("1 failed"), failed);
+    assert_eq!(run(&format!("tests/run.sh: line 9: {missing}")), failed);
+}
+
+#[test]
+fn the_latest_check_is_the_last_one_called_whatever_its_step() {
+    let run = |id: &str, second, turn: u8, code: u8| {
+        let start = format!(
+            r#""turnId":"{turn}","toolName":"bash","toolCallId":"{id}","arguments":{{"command":"pytest"}}"#
+        );
+        let done =
+            format!(r#""toolCallId":"{id}","success":true,"shellExecution":{{"exitCode":{code}}}"#);
+        event("tool.execution_start", second, &start)
+            + &event("tool.execution_complete", second + 1, &done)
+    };
+    let page = ending(&[
+        event("user.message", 0, r#""content":"Go""#),
+        event("assistant.turn_start", 1, ""),
+        run("a", 2, 1, 0),
+        run("b", 4, 2, 0),
+        run("c", 6, 1, 1),
+    ]);
+    assert_eq!(
+        line_with(&page, "Tests"),
+        "Tests failed (exit code 1), last of 3 runs"
+    );
+}
+
+#[test]
+fn edited_files_come_from_paths_rather_than_labels() {
+    let done = r#""success":true,"result":{"content":"ok"}"#;
+    let page = ending(&[
+        event("user.message", 0, r#""content":"Go""#),
+        event("assistant.turn_start", 1, ""),
+        call("a", 2, "create", r#""path":"/w/report, final.md""#, done),
+        call(
+            "b",
+            4,
+            "edit",
+            r#""path":"/w/b.rs","description":"Fix it, now""#,
+            done,
+        ),
+        call("c", 6, "edit", r#""path":"/w/b.rs""#, done),
+    ]);
+    assert_eq!(
+        line_with(&page, "2: "),
+        "Edited 2: /w/report, final.md, /w/b.rs"
+    );
+}
+
+#[test]
+fn details_end_with_the_notes_and_limitations() {
+    let dir = TempDir::new();
+    let events = [
+        event("user.message", 0, r#""content":"Go""#),
+        event("assistant.turn_start", 1, ""),
+        call("a", 2, "bash", r#""command":"ls""#, r#""success":false"#),
+        request("one", 3) + &message("one", 4, r#""content":"Looking.""#),
+    ];
+    let path = dir.session("log", &events);
+    let mut script = Script::new((90, 120), &[Key::Enter, Key::Char('b'), Key::Char('q')]);
+    script.browse(&path);
+    let mut rest = script.frames[1].as_str();
+    for part in [
+        "YOUR INPUT",
+        "HOW IT ENDED",
+        "OUTSTANDING TOOL WARNINGS",
+        "USAGE",
+        "Model ",
+        "WHAT THE MODEL DID",
+        "NOTES",
+        "Usage counts are",
+        "LIMITATIONS",
+    ] {
+        let found = rest.split_once(part);
+        rest = found
+            .unwrap_or_else(|| panic!("{part} is missing or out of order"))
+            .1;
+    }
+}
+
+#[test]
+fn arrows_move_between_items_and_scroll_through_long_text() {
+    let long: Vec<String> = (0..60).map(|n| format!("Line {n:02}.")).collect();
+    let ask = |text: &str, id: &str| {
+        format!(r#""content":"{text}","toolRequests":[{{"toolCallId":"{id}","name":"bash"}}]"#)
+    };
+    let run = |id: &str, second| call(id, second, "bash", r#""command":"ls""#, r#""success":true"#);
+    let dir = TempDir::new();
+    let path = dir.session(
+        "log",
+        &[
+            event("user.message", 0, r#""content":"Go""#),
+            event("assistant.turn_start", 0, ""),
+            request("one", 1) + &message("one", 2, &ask("Short.", "a")),
+            run("a", 3),
+            request("two", 5) + &message("two", 6, &ask(&long.join("\\n"), "b")),
+            run("b", 7),
+            request("three", 9) + &message("three", 10, r#""content":"Done.""#),
+        ],
+    );
+    let pointer = |frame: &String| {
+        let line = frame.lines().find(|line| line.starts_with('›')).unwrap();
+        line.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+
+    let mut keys = vec![Key::Enter];
+    keys.extend([Key::Down; 6]);
+    keys.extend([Key::Up; 6]);
+    keys.extend(typed("bq"));
+    let mut script = Script::new((60, 120), &keys);
+    script.browse(&path);
+    let stops: Vec<String> = script.frames[1..14].iter().map(pointer).collect();
+    for (stop, expected) in stops.iter().zip([
+        "› YOUR INPUT",
+        "› HOW IT ENDED",
+        "› USAGE",
+        "› WHAT THE MODEL DID",
+        "› ▸ 1 “Short.”",
+        "› ▸ 2 “Line 00.",
+        "› ▸ 3 “Done.”",
+    ]) {
+        assert!(stop.starts_with(expected), "{expected:?} in {stops:#?}");
+    }
+    let back: Vec<_> = stops[7..].iter().rev().collect();
+    assert_eq!(back, stops[..6].iter().collect::<Vec<_>>());
+
+    // Open the second request on a short screen, then read down and back up.
+    let mut keys = vec![Key::Enter];
+    keys.extend([Key::Tab; 2]);
+    keys.push(Key::Right);
+    keys.extend([Key::Down; 14]);
+    keys.extend([Key::Up; 14]);
+    keys.extend(typed("bq"));
+    let mut script = Script::new((20, 120), &keys);
+    script.browse(&path);
+    for frames in [&script.frames[4..19], &script.frames[18..33]] {
+        for line in &long {
+            let seen = |frame: &String| {
+                frame
+                    .lines()
+                    .any(|text| text.trim_matches([' ', '›']) == line)
+            };
+            assert!(frames.iter().any(seen), "never showed {line}");
+        }
+    }
+    let down = script.frames[4..19].iter().map(pointer);
+    let calls = down.filter(|line| line.contains(" bash ")).count();
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn usage_lines_up_and_shortens_long_values() {
+    let usage = r#""usage":{"accounting":{"usageId":"u"},"model":"m","inputTokens":17761965,"outputTokens":62391,"cacheReadTokens":17343728,"duration":1279000,"copilotUsage":{"totalNanoAiu":1361200000000}}"#;
+    let skill = |name: &str| event("skill.invoked", 3, &format!(r#""name":"{name}""#));
+    let mut events = vec![
+        event("user.message", 0, r#""interactionId":"i","content":"Go""#),
+        event("assistant.turn_start", 1, ""),
+        event("session.usage_record", 2, usage),
+        skill("beta"),
+        skill("alpha"),
+        skill("beta"),
+        message(
+            "u",
+            4010,
+            r#""interactionId":"i","phase":"final_answer","content":"Done.""#,
+        ),
+    ];
+    let page = |events: &[String], width| {
+        let dir = TempDir::new();
+        let path = dir.session("log", events);
+        let mut script = Script::new((90, width), &[Key::Enter, Key::Char('b'), Key::Char('q')]);
+        script.browse(&path);
+        let rest = script.frames[1].split("USAGE").nth(1).unwrap();
+        rest.split("WHAT THE").next().unwrap().to_string()
+    };
+    let wide = page(&events, 120);
+    for row in [
+        "  Time          1h 06m 50s elapsed · 21m 19s model (32%)",
+        "  Credits       1,361.2",
+        "  Tokens in     17,761,965",
+        "    Cached      17,343,728   97.6%  ███████████████████▌",
+        "    New            418,237    2.4%  ▌",
+        "  Tokens out        62,391",
+        "  Skills        beta ×2, alpha",
+    ] {
+        assert!(
+            wide.lines().any(|line| line.trim_end() == row),
+            "{row:?} in:\n{wide}"
+        );
+    }
+    let narrow = page(&events, 50);
+    assert!(
+        narrow.contains("97.6%") && !narrow.contains('█'),
+        "{narrow}"
+    );
+    assert!(!page(&events, 32).contains("97.6%"));
+
+    events.pop();
+    events.push(message(
+        "u",
+        4010,
+        r#""interactionId":"i","content":"Still going.","toolRequests":[{"toolCallId":"a"}]"#,
+    ));
+    let open = page(&events, 120);
+    assert_eq!(
+        line_with(&open, "Time"),
+        "Time at least 1h 06m 50s elapsed · 21m 19s model"
+    );
+}
+
+#[test]
+fn usage_marks_what_the_log_does_not_say() {
+    let rows = |usage: &str| {
+        let record = format!(r#""usage":{{"accounting":{{"usageId":"u"}},"model":"m"{usage}}}"#);
+        let dir = TempDir::new();
+        let events = [
+            event("user.message", 0, r#""content":"Go""#).replace("2026-01-01T", "unknown "),
+            event("assistant.turn_start", 1, ""),
+            event("session.usage_record", 2, &record),
+        ];
+        let path = dir.session("log", &events);
+        let mut script = Script::new((60, 120), &[Key::Enter, Key::Char('b'), Key::Char('q')]);
+        script.browse(&path);
+        let page = script.frames[1].split("USAGE").nth(1).unwrap().to_string();
+        ["Tokens in", "  Cached  ", "  New  "]
+            .map(|label| line_with(&page, label))
+            .into_iter()
+            .chain([line_with(&page, "Time  ")])
+            .collect::<Vec<_>>()
+    };
+    let unknown = rows("");
+    assert_eq!(unknown[..3], ["Tokens in ?", "Cached ?", "New ?"]);
+    assert_eq!(unknown[3], "Time ? elapsed · ? model");
+    assert_eq!(
+        rows(r#","inputTokens":1200"#)[..3],
+        ["Tokens in 1,200", "Cached ?", "New ?"]
+    );
+    assert_eq!(
+        rows(r#","inputTokens":0,"cacheReadTokens":0"#)[..3],
+        ["Tokens in 0", "Cached 0", "New 0"]
+    );
+    assert_eq!(
+        rows(r#","inputTokens":5,"cacheReadTokens":1200"#)[..3],
+        ["Tokens in 5", "Cached 1,200", "New ?"]
+    );
+}
+
+#[test]
+fn ending_separates_interrupted_unmarked_and_missing_answers() {
+    let start = || {
+        vec![
+            event("user.message", 0, r#""interactionId":"i","content":"Go""#),
+            event("assistant.turn_start", 1, r#""interactionId":"i""#),
+        ]
+    };
+    let with = |events: [String; 2]| ending(&[start(), events.to_vec()].concat());
+    let said = |text: &str| request("one", 2) + &message("one", 3, text);
+
+    let page = with([
+        said(r#""content":"Looking.""#),
+        event("abort", 5, r#""reason":"user_initiated""#),
+    ]);
+    assert!(
+        page.contains("× Interrupted after 1 request and 5.0s"),
+        "{page}"
+    );
+    assert!(line_with(&page, "Last step").contains("Looking."));
+
+    let page = with([said(r#""content":"All done.""#), String::new()]);
+    assert!(page.contains("Last message after 1 request, not marked as a final answer"));
+
+    let result = r#""success":true,"result":{"content":"ok"}"#;
+    let marked = call("a", 3, "task_complete", r#""summary":"Done""#, result);
+    let page = with([request("one", 2), marked]);
+    assert!(page.contains("marked the task complete"), "{page}");
+
+    let asked = r#""content":"Running.","toolRequests":[{"toolCallId":"a","name":"bash"}]"#;
+    let page = with([said(asked), String::new()]);
+    assert!(page.contains("? No final answer recorded. The session may still be running."));
+}
+
+#[test]
+fn a_call_after_the_last_message_means_it_was_not_the_ending() {
+    let result = r#""success":true,"result":{"content":"ok"}"#;
+    let list = |id, second| {
+        let args = r#""command":"ls""#;
+        call(id, second, "bash", args, result)
+    };
+    let mut events = vec![
+        event("user.message", 0, r#""content":"Go""#),
+        event("assistant.turn_start", 1, ""),
+        list("a", 2),
+        message("one", 4, r#""content":"Looking.""#),
+    ];
+    assert!(ending(&events).contains("Last message"));
+    // This call joins the step of the first one, before the message.
+    events.push(list("b", 5));
+    assert!(ending(&events).contains("? No final answer recorded"));
+}
+
+#[test]
+fn a_subagent_answers_its_own_prompt_but_not_its_parents() {
+    let sub = |second, rest: &str| {
+        let data = format!(r#""interactionId":"i","parentToolCallId":"t",{rest}"#);
+        event("assistant.message", second, &data)
+    };
+    let final_sub = || sub(5, r#""phase":"final_answer","content":"Sub says.""#);
+    let answer = |second| {
+        let data = r#""interactionId":"i","phase":"final_answer","content":"Real answer.""#;
+        message("m", second, data)
+    };
+    let log = |parent: &str, rest: &[String]| {
+        let prompt = format!(r#""content":"Go","interactionId":"i"{parent}"#);
+        let start = [
+            event("user.message", 0, &prompt),
+            event("assistant.turn_start", 1, r#""interactionId":"i""#),
+        ];
+        ending(&[&start, rest].concat())
+    };
+
+    let page = log("", &[final_sub()]);
+    assert!(page.contains("? No final answer recorded"), "{page}");
+    let page = log("", &[sub(5, r#""content":"Sub says.""#)]);
+    assert!(page.contains("? No final answer recorded"), "{page}");
+    for events in [[final_sub(), answer(40)], [answer(40), final_sub()]] {
+        let page = log("", &events);
+        assert!(
+            line_with(&page, "Final answer").ends_with("40.0s"),
+            "{page}"
+        );
+        assert_eq!(line_with(&page, "Answer "), "Answer Real answer.");
+    }
+
+    let sub_marks = event(
+        "tool.execution_start",
+        3,
+        r#""interactionId":"i","parentToolCallId":"t","toolName":"task_complete","toolCallId":"c","arguments":{}"#,
+    ) + &event(
+        "tool.execution_complete",
+        4,
+        r#""toolCallId":"c","success":true"#,
+    );
+    let page = log("", std::slice::from_ref(&sub_marks));
+    assert!(page.contains("? No final answer recorded"), "{page}");
+
+    let own = r#","parentToolCallId":"t""#;
+    let page = log(own, &[sub_marks]);
+    assert!(page.contains("marked the task complete"), "{page}");
+    let page = log(own, &[final_sub()]);
+    assert!(line_with(&page, "Final answer").ends_with("5.0s"), "{page}");
+    assert_eq!(line_with(&page, "Answer "), "Answer Sub says.");
+    let page = log(own, &[sub(5, r#""content":"Sub says.""#)]);
+    assert!(page.contains("Last message"), "{page}");
+}
+
+#[test]
+fn strip_sizes_blocks_by_tokens_and_follows_the_selected_request() {
+    use crate::strip::strip;
+    let mut events = vec![
+        event("user.message", 0, r#""content":"Go""#),
+        event("assistant.turn_start", 1, ""),
+    ];
+    for n in 1..=60 {
+        let tokens = if n == 1 { 9000 } else { 100 };
+        let ask =
+            format!(r#""content":"Hm","toolRequests":[{{"toolCallId":"{n}","name":"bash"}}]"#);
+        events.push(request(&n.to_string(), n) + &message(&n.to_string(), n, &ask));
+        events.push(call(
+            &n.to_string(),
+            n,
+            "bash",
+            r#""command":"ls""#,
+            &format!(
+                r#""success":{},"result":{{"content":"x"}},"toolTelemetry":{{"metrics":{{"result_token_count":{tokens}}}}}"#,
+                n != 1
+            ),
+        ));
+    }
+    let inputs = parse(&events);
+    let lines = |current| strip(&inputs[0], current, 100).unwrap();
+    let first = lines(None);
+    let results = first[4].0.split_whitespace().nth(2).unwrap();
+    assert!(results.chars().count() > 2, "{results}");
+    assert!(first[3].0.contains('!'));
+    assert!(first[5].0.ends_with('›'));
+    assert!(!first[5].0.contains("60"));
+
+    let last = lines(Some(59));
+    assert!(last[5].0.starts_with("more ‹") && last[5].0.contains("60"));
+    for (line, _) in first.iter().chain(&last) {
+        assert!(crate::text::cell_width(line) <= 100);
+    }
+    assert!(strip(&inputs[0], None, 40).is_none());
 }

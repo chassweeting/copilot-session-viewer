@@ -153,6 +153,32 @@ pub fn split_lines(text: &str) -> Vec<&str> {
     lines
 }
 
+/// Lines to show from a logged message, without blank lines at either end.
+pub fn log_lines(text: &str) -> Vec<String> {
+    let mut lines: Vec<String> = split_lines(text)
+        .into_iter()
+        .map(|line| safe_display(&expand_tabs(line, 4)).trim_end().to_string())
+        .skip_while(String::is_empty)
+        .collect();
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines
+}
+
+/// Word wrap, marking text beyond `limit` lines with `…`.
+pub fn wrap_limited(text: &str, width: usize, limit: usize) -> Vec<String> {
+    let mut lines = wrap_words(text, width);
+    if lines.len() > limit {
+        lines.truncate(limit);
+        if let Some(last) = lines.last_mut() {
+            while cell_width(last) >= width && last.pop().is_some() {}
+            last.push('…');
+        }
+    }
+    lines
+}
+
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
@@ -286,6 +312,31 @@ pub fn shorten(text: &str, width: usize) -> String {
         line.push(vec!['…']);
     }
     line.concat().into_iter().collect()
+}
+
+/// A rough token count for text that the log does not count.
+pub fn estimated_tokens(text: &str) -> u64 {
+    tokens_in(char_len(text))
+}
+
+/// A rough token count for a JSON value, from its keys and values.
+pub fn estimated_value_tokens(value: &Value) -> u64 {
+    fn length(value: &Value) -> usize {
+        match value {
+            Value::String(text) => char_len(text),
+            Value::Array(items) => items.iter().map(length).sum(),
+            Value::Object(fields) => fields
+                .iter()
+                .map(|(key, value)| char_len(key) + length(value))
+                .sum(),
+            _ => 1,
+        }
+    }
+    tokens_in(length(value))
+}
+
+fn tokens_in(characters: usize) -> u64 {
+    characters.div_ceil(4) as u64
 }
 
 pub fn number(value: Option<u64>) -> String {

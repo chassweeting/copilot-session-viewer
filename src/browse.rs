@@ -102,6 +102,16 @@ impl Browser<'_> {
         rows
     }
 
+    /// The input that followed this one in the log.
+    fn next_input(&self, row: &Row) -> Option<Rc<Input>> {
+        row.number?;
+        let inputs = &self.snapshot.inputs;
+        inputs
+            .iter()
+            .find(|item| item.line > row.item.line)
+            .cloned()
+    }
+
     fn draw_table(&mut self, screen: &mut Screen, rows: &[Row]) {
         let (height, width) = (screen.height, screen.width);
         let count = rows.iter().filter(|row| row.number.is_some()).count();
@@ -230,6 +240,8 @@ impl Browser<'_> {
             "Up/down move",
             "/ Search",
             "Sort: o original, t tokens, d duration, r requests, c tools",
+            "Shift+Up/Down 10 rows",
+            "g/G ends",
         ]);
         footer(width.saturating_sub(1), &parts)
     }
@@ -315,7 +327,8 @@ pub fn browse(
         screen.erase()?;
         let mut page = None;
         if let (Some(state), Some(row)) = (&mut detail, rows.get(browser.selected)) {
-            let built = state.build(&row.item, screen.width, screen.height);
+            let next = browser.next_input(row);
+            let built = state.build(&row.item, next.as_deref(), screen.width, screen.height);
             let mut route = browser.route.clone();
             route.push(match row.number {
                 Some(n) => format!("Input {n}: {}", row.item.text),
@@ -366,13 +379,11 @@ pub fn browse(
                     search = None;
                     continue;
                 }
-                (Edit::Unused, Key::Down) if !rows.is_empty() => {
-                    browser.selected = (browser.selected + 1).min(rows.len() - 1);
+                (Edit::Unused, _) => {
+                    if let Some(row) = key.select(browser.selected, rows.len()) {
+                        browser.selected = row;
+                    }
                 }
-                (Edit::Unused, Key::Up) => {
-                    browser.selected = browser.selected.saturating_sub(1);
-                }
-                (Edit::Unused, _) => {}
             }
         } else if let (Some(state), Some(page)) = (&mut detail, &page) {
             if !state.handle(key, page) {
@@ -396,12 +407,6 @@ pub fn browse(
                     browser.expanded.insert(row.item.line);
                 }
                 (Key::Right | Key::Enter, Some(_)) => detail = Some(DetailState::default()),
-                (Key::Down | Key::Char('j'), Some(_)) => {
-                    browser.selected = (browser.selected + 1).min(rows.len() - 1);
-                }
-                (Key::Up | Key::Char('k'), _) => {
-                    browser.selected = browser.selected.saturating_sub(1);
-                }
                 (Key::Char('/'), _) => {
                     search = Some(Search {
                         field: SearchField::new(&browser.query),
@@ -414,7 +419,11 @@ pub fn browse(
                 (Key::Char('d'), _) => browser.sort(Order::Elapsed),
                 (Key::Char('r'), _) => browser.sort(Order::Requests),
                 (Key::Char('c'), _) => browser.sort(Order::Tools),
-                _ => {}
+                _ => {
+                    if let Some(row) = key.select(browser.selected, rows.len()) {
+                        browser.selected = row;
+                    }
+                }
             }
         }
         anchor = anchor_of(rows.get(browser.selected));

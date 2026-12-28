@@ -3,11 +3,15 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use crate::ending::{Verification, verifications};
 use crate::event::elapsed;
 use crate::json::{self, Value};
 use crate::pattern::re;
 use crate::shell::{Check, Checker, check_scopes};
-use crate::text::{casefold, file_name, parent_name, safe_text, safe_value, seconds};
+use crate::text::{
+    casefold, estimated_tokens, estimated_value_tokens, file_name, log_lines, parent_name,
+    safe_text, safe_value, seconds, split_lines,
+};
 use crate::time::Stamp;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -29,11 +33,28 @@ pub struct CallContext {
 pub struct Call {
     pub line: usize,
     pub name: String,
+    pub subagent: bool,
     pub label: String,
+    /// Whether the label is the description that the model gave.
+    described: bool,
+    /// The start and end of the command and of the result.
+    pub command: Vec<String>,
+    pub result: Vec<String>,
     pub start: Option<Stamp>,
     pub end_line: Option<usize>,
     pub elapsed: Option<f64>,
     pub outcome: String,
+    pub exit: Option<i64>,
+    /// Whether a command such as `cd` reported an error, so that a nonzero exit
+    /// code may not come from the check that ran with it.
+    pub setup_failed: bool,
+    /// The files that an editing tool was asked to change.
+    pub edited: Vec<String>,
+    pub verifications: Vec<Verification>,
+    /// Estimated from the length of the arguments.
+    pub argument_tokens: u64,
+    /// As recorded, or estimated from the length of the result.
+    pub result_tokens: u64,
     pub flagged: bool,
     checks: Vec<Check>,
     cwd: String,
@@ -95,11 +116,7 @@ fn compact_path(value: &Value, cwd: &str) -> String {
 }
 
 fn call_label(name: &str, args: &Value, context: &CallContext) -> String {
-    let description = safe_value(&args["description"]);
-    if !description.is_empty() {
-        return description;
-    }
-    match name {
+    let label = match name {
         "view" => {
             let mut label = match context.artifacts.get(&safe_value(&args["path"])) {
                 Some(line) => format!("Saved output from L{line}"),
@@ -116,12 +133,11 @@ fn call_label(name: &str, args: &Value, context: &CallContext) -> String {
                 label += &format!(":{start}–{end}");
             }
             if label.is_empty() {
-                "File read".into()
-            } else {
-                label
+                label = "File read".into();
             }
+            label
         }
-        "rg" | "glob" => {
+        "rg" | "grep" | "glob" => {
             let paths = match &args["paths"] {
                 Value::Array(paths) => paths.as_slice(),
                 path => std::slice::from_ref(path),
@@ -135,8 +151,51 @@ fn call_label(name: &str, args: &Value, context: &CallContext) -> String {
             format!("{} in {scope}", safe_value(&args["pattern"]))
         }
         "skill" => safe_value(&args["skill"]),
-        _ => name.into(),
+        "edit" | "create" => compact_path(&args["path"], &context.cwd),
+        "bash" => {
+            let command = safe_value(&args["command"]);
+            let folder = re!(r#"\Acd (?:"[^"]*"|[^\s;&|]+) && "#).find(&command);
+            command[folder.map_or(0, str::len)..].into()
+        }
+        "read_bash" | "stop_bash" => shell_id(args)
+            .map(|id| format!("shell {}", safe_text(&id)))
+            .unwrap_or_default(),
+        "web_fetch" => safe_value(&args["url"]),
+        "web_search" => safe_value(&args["query"]),
+        "ask_user" => [&args["message"], &args["question"]]
+            .map(safe_value)
+            .concat(),
+        _ => String::new(),
+    };
+    if label.is_empty() { name.into() } else { label }
+}
+
+/// The files that a patch adds, changes or deletes.
+fn patched_files(patch: &str, cwd: &str) -> Vec<String> {
+    split_lines(patch)
+        .into_iter()
+        .filter_map(|line| line.strip_prefix("*** ")?.split_once(" File: "))
+        .filter(|(change, _)| matches!(*change, "Add" | "Update" | "Delete"))
+        .map(|(_, path)| compact_path(&Value::String(path.into()), cwd))
+        .collect()
+}
+
+/// The first and last lines of a command or result.
+fn excerpt(text: &str) -> Vec<String> {
+    const ENDS: usize = 10;
+    let mut lines = log_lines(text);
+    if lines.len() > 2 * ENDS + 1 {
+        let hidden = lines.len() - 2 * ENDS;
+        let gap = format!("… {hidden} more lines …");
+        lines.splice(ENDS..ENDS + hidden, [gap]);
     }
+    for line in &mut lines {
+        if let Some((end, _)) = line.char_indices().nth(400) {
+            line.truncate(end);
+            line.push('…');
+        }
+    }
+    lines
 }
 
 impl Call {
@@ -146,20 +205,39 @@ impl Call {
             name = "unknown tool".into();
         }
         let args = parse_args(&data["arguments"]);
+        let description = safe_value(&args["description"]);
+        let patch = data["arguments"].as_str().unwrap_or("");
+        let mut edited = match name.as_str() {
+            "apply_patch" => patched_files(patch, &context.cwd),
+            "edit" | "create" => vec![compact_path(&args["path"], &context.cwd)],
+            _ => Vec::new(),
+        };
+        edited.retain(|path| !path.is_empty());
         let mut call = Call {
             line,
-            label: call_label(&name, &args, context),
+            described: !description.is_empty(),
+            label: if !description.is_empty() {
+                description
+            } else if !edited.is_empty() {
+                edited.join(", ")
+            } else {
+                call_label(&name, &args, context)
+            },
+            edited,
+            command: excerpt(args["command"].as_str().unwrap_or("")),
+            argument_tokens: estimated_value_tokens(&data["arguments"]),
             start: when,
             outcome: "no completion".into(),
             cwd: context.cwd.clone(),
             ..Call::default()
         };
         match name.as_str() {
-            "bash" if !has_shell_id(&args) => {
-                call.checks = args["command"]
-                    .as_str()
-                    .map(check_scopes)
-                    .unwrap_or_default();
+            "bash" => {
+                let command = args["command"].as_str().unwrap_or("");
+                call.verifications = verifications(command);
+                if !has_shell_id(&args) {
+                    call.checks = check_scopes(command);
+                }
             }
             "skill" => call.skill = safe_value(&args["skill"]),
             "view" => {
@@ -197,6 +275,10 @@ impl Call {
             None => "tool outcome unknown",
         }
         .into();
+        self.exit = data["shellExecution"]["exitCode"].as_i64();
+        self.result_tokens = data["toolTelemetry"]["metrics"]["result_token_count"]
+            .as_u64()
+            .unwrap_or_else(|| estimated_tokens(output));
         let error = &data["error"];
         let message = safe_value(if error.is_object() {
             &error["message"]
@@ -206,6 +288,14 @@ impl Call {
         if self.flagged && error["code"] == "denied" {
             self.deny(&message);
             return;
+        }
+        let diff = data["result"]["detailedContent"].as_str();
+        self.result = excerpt(match self.name.as_str() {
+            "edit" | "create" | "apply_patch" => diff.unwrap_or(output),
+            _ => output,
+        });
+        if self.result.is_empty() {
+            self.result = excerpt(&message);
         }
         if self.flagged
             && self.name == "view"
@@ -245,11 +335,17 @@ impl Call {
 
     fn record_exit(&mut self, output: &str) {
         let status = re!(r"(?:^|\n)<shellId: [\w.-]+ completed with exit code (-?\d+)>\s*\z");
-        let Some(status) = status.captures(output) else {
+        let reported = || status.captures(output)?[1].parse().ok();
+        let Some(exit) = self.exit.or_else(reported) else {
             return;
         };
-        self.outcome += &format!(", exit {}", &status[1]);
-        self.flagged |= &status[1] != "0";
+        self.exit = Some(exit);
+        self.outcome += &format!(", exit {exit}");
+        self.flagged |= exit != 0;
+        let setup_error = re!(
+            r"(?m)^(?:(?:/[^\s]*/)?\w*sh: ?)?(?:(?:line )?\d+: ?)?(?:cd|set|export|tail|tee|cat)(?::\d+)?: "
+        );
+        self.setup_failed = exit != 0 && setup_error.find(output).is_some();
         for check in &self.checks {
             let checker = check.checker;
             let key = RetryKey::Check {
@@ -315,6 +411,31 @@ impl Call {
         }
     }
 
+    /// A verb and what it applies to, such as `Read` and a path.
+    pub fn action(&self) -> (&'static str, &str) {
+        if self.described {
+            return ("", &self.label);
+        }
+        let verb = match self.name.as_str() {
+            "task_complete" => return ("", "Marked the task complete"),
+            _ if self.label == self.name => "Used",
+            "view" => "Read",
+            "edit" | "apply_patch" => "Edited",
+            "create" => "Created",
+            "skill" => "Loaded skill",
+            "bash" => "Ran",
+            "read_bash" => "Checked",
+            "stop_bash" => "Stopped",
+            "rg" | "grep" => "Searched for",
+            "glob" => "Looked for files matching",
+            "web_fetch" => "Fetched",
+            "web_search" => "Searched the web for",
+            "ask_user" => "Asked you:",
+            _ => "Used",
+        };
+        (verb, &self.label)
+    }
+
     pub fn outcome_label(&self) -> String {
         if self.retry_line.is_some() {
             return self.resolution.into();
@@ -339,6 +460,11 @@ impl Call {
             .next()
             .map(|first| first.to_uppercase().chain(chars).collect())
             .unwrap_or_default()
+    }
+
+    /// Whether the tool itself worked, whatever its command reported.
+    pub fn succeeded(&self) -> bool {
+        self.outcome.starts_with("tool completed")
     }
 
     pub fn exit_code(&self) -> Option<&str> {
