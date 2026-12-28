@@ -287,6 +287,8 @@ pub fn browse(
         children: ChildCache::new(),
     };
     let mut detail: Option<DetailState> = None;
+    // A child session opened from the details page, by launch line.
+    let mut visited: Option<(usize, DetailState)> = None;
     let mut anchor: Anchor = None;
     let mut search: Option<Search> = None;
     let mut refresh_warning = String::new();
@@ -327,13 +329,31 @@ pub fn browse(
         screen.erase()?;
         let mut page = None;
         if let (Some(state), Some(row)) = (&mut detail, rows.get(browser.selected)) {
-            let next = browser.next_input(row);
-            let built = state.build(&row.item, next.as_deref(), screen.width, screen.height);
+            let (width, height) = (screen.width, screen.height);
+            let children = browser.linked(&row.item);
+            let child = visited
+                .as_ref()
+                .and_then(|(line, _)| children.iter().find(|child| child.line == *line));
+            if child.is_none() {
+                visited = None;
+            }
             let mut route = browser.route.clone();
             route.push(match row.number {
                 Some(n) => format!("Input {n}: {}", row.item.text),
                 None => row.item.text.clone(),
             });
+            let (state, built) = match (&mut visited, child) {
+                (Some((_, state)), Some(child)) => {
+                    route.push(child.text.clone());
+                    let built = state.build(child, None, &[], width, height);
+                    (state, built)
+                }
+                _ => {
+                    let next = browser.next_input(row);
+                    let built = state.build(&row.item, next.as_deref(), &children, width, height);
+                    (state, built)
+                }
+            };
             route.extend(built.inspected.clone());
             draw_breadcrumb(screen, &route, "");
             let hint = state.draw(&built, screen);
@@ -344,6 +364,7 @@ pub fn browse(
             page = Some(built);
         } else {
             detail = None;
+            visited = None;
             browser.draw_table(screen, &rows);
         }
         if !refresh_warning.is_empty() {
@@ -385,8 +406,14 @@ pub fn browse(
                     }
                 }
             }
-        } else if let (Some(state), Some(page)) = (&mut detail, &page) {
+        } else if let (Some((_, state)), Some(page)) = (&mut visited, &page) {
             if !state.handle(key, page) {
+                visited = None;
+            }
+        } else if let (Some(state), Some(page)) = (&mut detail, &page) {
+            if let Some(line) = state.opens_child(key, page) {
+                visited = Some((line, DetailState::default()));
+            } else if !state.handle(key, page) {
                 detail = None;
             }
         } else {

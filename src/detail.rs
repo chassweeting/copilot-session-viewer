@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
+use std::rc::Rc;
 
 use crate::call::Call;
 use crate::ending::{Outcome, answer, checked, edited_files, last_request, outcome};
@@ -11,7 +12,7 @@ use crate::screen::{Attr, BLUE, BOLD, DIM, Key, REVERSE, Screen, YELLOW};
 use crate::session::{Child, Input, session_elapsed};
 use crate::step::Step;
 use crate::strip::strip;
-use crate::table::{CallLayout, call_layout, call_rows, footer};
+use crate::table::{CallLayout, call_layout, call_rows, footer, table_values, tool_status};
 use crate::text::{
     cell_width, column_with, expand_tabs, file_name, number, parent_name, safe_display, seconds,
     shorten, split_lines, wrap_cells, wrap_limited, wrap_words,
@@ -43,6 +44,17 @@ const STEP_COLUMNS: [(&str, usize); 6] = [
     ("Model", 4),
     ("Tools", 2),
 ];
+/// The same for the columns after the name of each child session.
+const CHILD_COLUMNS: [(&str, usize); 6] = [
+    ("Model", 3),
+    ("In", 1),
+    ("Out", 0),
+    ("Requests", 4),
+    ("Tools", 2),
+    ("Elapsed", 5),
+];
+/// Columns before the name of a child session, for a marker.
+const CHILD_INDENT: usize = 2;
 /// Columns before the description: a marker, an arrow and the request number.
 const STEP_INDENT: usize = 8;
 
@@ -68,6 +80,8 @@ pub struct Page {
     /// The first row of the call that each row describes.
     inspect_at: HashMap<usize, (usize, Target)>,
     section_at: HashMap<usize, Section>,
+    /// The launch line of the child session that each row describes.
+    child_at: HashMap<usize, usize>,
     /// Lines inside an opened item, and the line that opened it.
     enclosing: HashMap<usize, usize>,
     focus_stops: Vec<usize>,
@@ -95,6 +109,7 @@ struct Builder<'a> {
     page: Page,
     item: &'a Input,
     next_input: Option<&'a Input>,
+    children: &'a [Rc<Input>],
     state: &'a DetailState,
     available: usize,
 }
@@ -191,7 +206,7 @@ const NOTES: [&str; 6] = [
     "Tokens read from the cache are part of the input and cost much less.",
     "Tool success is a tool outcome, not proof that a command or test passed.",
     "Tool durations may overlap; do not sum them to calculate elapsed time.",
-    "Only this log is included; child-agent logs are not attributed.",
+    "Totals cover only this log; child sessions are counted separately.",
 ];
 
 /// Why a call ended as it did, with the log lines that show it.
@@ -400,6 +415,40 @@ impl Builder<'_> {
         self.warnings();
         self.heading("Usage");
         self.usage();
+        self.child_sessions();
+    }
+
+    /// The sessions that this input started, each of which has its own page.
+    fn child_sessions(&mut self) {
+        if self.children.is_empty() {
+            return;
+        }
+        self.heading("Child sessions");
+        let values: Vec<[String; 6]> = self
+            .children
+            .iter()
+            .map(|item| child_values(item))
+            .collect();
+        let (columns, room) = fit_columns(&CHILD_COLUMNS, &values, CHILD_INDENT, self.available);
+        let titles = cells(&columns, CHILD_COLUMNS.map(|(title, _)| title));
+        let row = self.next();
+        self.push(format!(
+            "  {}{titles}",
+            column_with("Name", room, false, "~")
+        ));
+        self.page.muted.insert(row, vec![(0, self.available)]);
+        for (item, values) in self.children.iter().zip(&values) {
+            let row = self.next();
+            let marker = tool_status(std::slice::from_ref(item), "", "").marker;
+            let name = column_with(&item.text, room, false, "~");
+            let cells = cells(&columns, values.each_ref().map(String::as_str));
+            self.push(format!("{marker} {name}{cells}"));
+            if marker == '!' {
+                self.page.warning_rows.insert(row);
+            }
+            self.page.focus_stops.push(row);
+            self.page.child_at.insert(row, item.line);
+        }
     }
 
     fn fact(&mut self, label: &str, text: &str) {
@@ -579,7 +628,7 @@ impl Builder<'_> {
                 facts.push(("Answer", plain(&step.message.join(" "))));
             }
             (Outcome::Interrupted | Outcome::Unknown, Some(step)) => {
-                let text = step_text(step, &item.tools, 2 * self.available).join(" · ");
+                let text = step_text(step, item, 2 * self.available).join(" · ");
                 facts.push(("Last step", text));
             }
             _ => {}
@@ -642,9 +691,13 @@ impl Builder<'_> {
         self.wrap(&totals.join(" · "));
         if let Some(lines) = strip(item, None, self.available) {
             let row = self.next();
-            self.wrap(
+            let mut key = String::from(
                 "Wider blocks mean more tokens, on a compressed scale. ! marks a tool warning.",
             );
+            if !item.children.is_empty() {
+                key += " ◆ marks a child session.";
+            }
+            self.page.lines.extend(wrap_words(&key, self.available));
             for row in row..self.next() {
                 self.page
                     .muted
@@ -664,14 +717,8 @@ impl Builder<'_> {
             .iter()
             .map(|step| step_values(step, &item.tools))
             .collect();
-        let (columns, room) = step_layout(&values, self.available);
-        let cells = |values: [&str; 6]| -> String {
-            columns
-                .iter()
-                .map(|&(i, size)| "  ".to_string() + &column_with(values[i], size, true, "~"))
-                .collect()
-        };
-        let titles = cells(STEP_COLUMNS.map(|(title, _)| title));
+        let (columns, room) = fit_columns(&STEP_COLUMNS, &values, STEP_INDENT, self.available);
+        let titles = cells(&columns, STEP_COLUMNS.map(|(title, _)| title));
         let row = self.next();
         self.push(format!(
             "     # {}{titles}",
@@ -696,10 +743,10 @@ impl Builder<'_> {
                 (_, true) => '▾',
                 (_, false) => '▸',
             };
-            for (i, text) in step_text(step, &item.tools, room).iter().enumerate() {
+            for (i, text) in step_text(step, item, room).iter().enumerate() {
                 let line = if i == 0 {
                     let text = column_with(text, room, false, "~");
-                    let cells = cells(values.each_ref().map(String::as_str));
+                    let cells = cells(&columns, values.each_ref().map(String::as_str));
                     format!("{marker} {arrow} {label:>3} {text}{cells}")
                 } else {
                     " ".repeat(STEP_INDENT) + text
@@ -832,21 +879,40 @@ fn step_values(step: &Step, tools: &[Call]) -> [String; 6] {
     ]
 }
 
-/// The columns that fit, with their sizes, and the room for the description.
-fn step_layout(values: &[[String; 6]], available: usize) -> (Vec<(usize, usize)>, usize) {
+/// Values for `CHILD_COLUMNS`, as they are in the list of inputs.
+fn child_values(item: &Input) -> [String; 6] {
+    let [_, model, input, output, requests, tools, _, bound, time] = table_values(item);
+    let time = format!("{bound} {time}").trim().to_string();
+    [model, input, output, requests, tools, time]
+}
+
+fn cells(columns: &[(usize, usize)], values: [&str; 6]) -> String {
+    columns
+        .iter()
+        .map(|&(i, size)| "  ".to_string() + &column_with(values[i], size, true, "~"))
+        .collect()
+}
+
+/// The columns that fit, with their sizes, and the room for what is before them.
+fn fit_columns(
+    titles: &[(&str, usize); 6],
+    values: &[[String; 6]],
+    indent: usize,
+    available: usize,
+) -> (Vec<(usize, usize)>, usize) {
     const DESCRIPTION: usize = 28;
     let known = |i: usize| values.iter().any(|row| !matches!(&*row[i], "" | "?"));
-    let mut columns: Vec<(usize, usize)> = (0..STEP_COLUMNS.len())
+    let mut columns: Vec<(usize, usize)> = (0..titles.len())
         .filter(|&i| known(i))
         .map(|i| {
             let widest = values.iter().map(|row| cell_width(&row[i])).max();
-            (i, STEP_COLUMNS[i].0.len().max(widest.unwrap_or(0)))
+            (i, titles[i].0.len().max(widest.unwrap_or(0)))
         })
         .collect();
     loop {
         let used: usize = columns.iter().map(|(_, size)| size + 2).sum();
-        let room = available.saturating_sub(STEP_INDENT + used);
-        let first = (0..columns.len()).min_by_key(|&at| STEP_COLUMNS[columns[at].0].1);
+        let room = available.saturating_sub(indent + used);
+        let first = (0..columns.len()).min_by_key(|&at| titles[columns[at].0].1);
         match first {
             Some(first) if room < DESCRIPTION => columns.remove(first),
             _ => return (columns, room.max(2)),
@@ -854,8 +920,10 @@ fn step_layout(values: &[[String; 6]], available: usize) -> (Vec<(usize, usize)>
     }
 }
 
-/// What a step did, in a few lines: what the model wrote, then its calls.
-fn step_text(step: &Step, tools: &[Call], width: usize) -> Vec<String> {
+/// What a step did, in a few lines: what the model wrote, its calls, then the
+/// child sessions they started.
+fn step_text(step: &Step, item: &Input, width: usize) -> Vec<String> {
+    let tools = &item.tools;
     let who = if step.subagent { "Subagent: " } else { "" };
     if !step.note.is_empty() {
         return wrap_words(&format!("{who}{}", step.note), width);
@@ -916,9 +984,13 @@ fn step_text(step: &Step, tools: &[Call], width: usize) -> Vec<String> {
         parts.push("No message or tool call recorded".into());
     }
     parts[0].insert_str(0, who);
+    let children = item
+        .launched(step)
+        .map(|launch| shorten(&format!("↳ started {}", launch.name), width));
     parts
         .iter()
         .flat_map(|part| wrap_limited(part, width, 2))
+        .chain(children)
         .collect()
 }
 
@@ -992,6 +1064,7 @@ impl DetailState {
         &mut self,
         item: &Input,
         next_input: Option<&Input>,
+        children: &[Rc<Input>],
         width: usize,
         height: usize,
     ) -> Page {
@@ -999,6 +1072,7 @@ impl DetailState {
             page: Page::default(),
             item,
             next_input,
+            children,
             state: self,
             available: width.saturating_sub(3).max(1),
         };
@@ -1063,8 +1137,16 @@ impl DetailState {
         page
     }
 
+    /// The launch line of the child session that a key opens.
+    pub fn opens_child(&self, key: Key, page: &Page) -> Option<usize> {
+        let opens = matches!(key, Key::Enter | Key::Right);
+        page.child_at.get(&self.cursor).copied().filter(|_| opens)
+    }
+
     fn action(&self, page: &Page) -> &'static str {
-        if let Some(section) = page.section_at.get(&self.cursor) {
+        if page.child_at.contains_key(&self.cursor) {
+            "Right open child"
+        } else if let Some(section) = page.section_at.get(&self.cursor) {
             match section {
                 _ if self.sections.contains(section) => "Left collapse",
                 Section::Conclusion => "Right conclusion",

@@ -501,6 +501,79 @@ fn drills_from_an_input_into_its_child_session() {
     assert_eq!(frames[3], frames[5]);
 }
 
+/// An input whose first request starts two sessions, and whose second does not.
+fn parent_of_two(dir: &TempDir) -> PathBuf {
+    const OTHER: &str = "87654321-1111-2222-3333-444444444444";
+    let launch = |id: &str, second, name: &str, child: &str| {
+        let args = format!(r#""command":"copilot --name {name} -p review""#);
+        let output =
+            format!(r"Resume  copilot --resume={child}\n<shellId: 7 completed with exit code 0>");
+        call(
+            id,
+            second,
+            "bash",
+            &args,
+            &format!(r#""success":true,"result":{{"content":"{output}"}}"#),
+        )
+    };
+    let asked = r#""content":"Reviewing","toolRequests":[{"toolCallId":"a","name":"bash"},{"toolCallId":"b","name":"bash"}]"#;
+    let path = linked_sessions(dir);
+    fs::write(
+        &path,
+        [
+            event("user.message", 0, r#""content":"Implement""#),
+            event("assistant.turn_start", 1, ""),
+            request("one", 2) + &message("one", 2, asked),
+            launch("a", 3, "check", CHILD),
+            launch("b", 4, "gone", OTHER),
+            request("two", 8) + &message("two", 8, r#""phase":"final_answer","content":"Done.""#),
+        ]
+        .concat(),
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn details_list_children_and_open_their_pages() {
+    use Key::*;
+    let dir = TempDir::new();
+    let path = parent_of_two(&dir);
+    let keys = [
+        Enter,
+        Tab,
+        Right,
+        Left,
+        Down,
+        Enter,
+        Char('q'),
+        Left,
+        Char('q'),
+    ];
+    let mut script = Script::new((60, 150), &keys);
+    script.browse(&path);
+    let frames = &script.frames;
+    let page = &frames[1];
+    let order = ["USAGE", "CHILD SESSIONS", "WHAT THE MODEL DID"].map(|title| page.find(title));
+    assert!(order.is_sorted() && order[0].is_some(), "{page}");
+    assert_eq!(
+        line_with(page, "check (12345678)"),
+        "? check (12345678) reviewer 12 1 1 1 5.0s"
+    );
+    assert!(line_with(page, "gone (87654321)").starts_with("? gone (87654321)"));
+    assert!(page.contains("↳ started check") && page.contains("↳ started gone"));
+    assert_eq!(page.matches("↳").count(), 2);
+    assert_eq!(line_with(page, "Child   "), "Child ◆◆");
+
+    assert!(frames[2].contains("› ? check") && frames[2].contains("Right open child"));
+    assert!(frames[3].starts_with("Implement › Input 1: Implement › check (12345678)"));
+    assert!(frames[3].contains("Child reported: No blockers."));
+    assert_eq!(frames[2], frames[4]);
+    assert!(frames[6].contains("Child log unavailable"));
+    assert_eq!(frames[5], frames[7]);
+    assert_eq!(frames[0], frames[8]);
+}
+
 #[test]
 fn commands_after_the_prompt_need_exactly_one_child_id() {
     const OTHER: &str = "87654321-1111-2222-3333-444444444444";

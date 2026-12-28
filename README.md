@@ -53,7 +53,7 @@ HOME="$PWD/demo" copilot-sessions
 |---|---|---|
 | `↑` / `↓` or `j` / `k` | Move | Move; in details, to the previous or next request, tool call or section |
 | `PgUp` / `PgDn` | Move a page | Move a page in details |
-| `Enter` | Open session | Open input details; expand or collapse a row or section |
+| `Enter` | Open session | Open input details or a child session; expand or collapse a row or section |
 | `→` / `←` | `→` expands a parent, then opens it; `←` collapses it | The same for inputs with children; otherwise go deeper or back |
 | `/` | Filter by ID, title or first request | Filter inputs by text, model or skill |
 | `t` `d` `r` `c` `o` | | Sort by tokens, duration, requests, tool calls or original order |
@@ -119,6 +119,11 @@ This adds up the whole input. **Cached** and **New** split the input tokens into
 The percentage beside the model time is its share of the elapsed time. `×2` after a skill means that it was loaded twice.
 A child session shows the same figures under **Session details**.
 
+### Child sessions
+
+If an input started other sessions, they are listed below its usage with their own figures. Press `Enter` or `→` on one to
+open its page, and `←` to come back. In the timeline, `↳ started` marks the request that started each one.
+
 ### What the model did
 
 Open an input or child session to see each request the model made, in order. A row quotes what the model wrote, then
@@ -129,7 +134,8 @@ The coloured strip shows the order of the work: your input, then the model's thi
 their results. It stays at the top as you scroll if the terminal has at least 30 rows, and highlights the number of the
 selected request. Wider blocks mean more tokens, not more time, so a long wait takes no extra room. Widths are square
 roots, to keep small steps visible. Thinking and tool result sizes come from the log where it records them; the others are
-estimated from the length of the text.
+estimated from the length of the text. A `◆` in the **Child** row marks a request whose tool calls started a child session,
+one for each child. It is always the same width, because the child's tokens are not part of this session.
 
 | Column | Meaning |
 |---|---|

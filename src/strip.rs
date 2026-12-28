@@ -14,6 +14,7 @@ const LANES: [(&str, Attr); 5] = [
 ];
 const TOOL_CALL: usize = 3;
 const LABEL: usize = 13;
+const CHILD: char = '◆';
 
 /// A line, with the column, length and style of each coloured part.
 pub type Line = (String, Vec<(usize, usize, Attr)>);
@@ -23,6 +24,7 @@ struct Group {
     number: Option<usize>,
     tokens: [u64; LANES.len()],
     flagged: bool,
+    children: usize,
 }
 
 fn group(step: &Step, number: Option<usize>, item: &Input) -> Group {
@@ -46,6 +48,7 @@ fn group(step: &Step, number: Option<usize>, item: &Input) -> Group {
             calls().map(|call| call.result_tokens).sum(),
         ],
         flagged: calls().any(|call| call.flagged),
+        children: item.launched(step).count(),
     }
 }
 
@@ -72,6 +75,7 @@ pub fn strip(item: &Input, current: Option<usize>, available: usize) -> Option<V
         number: None,
         tokens: [item.prompt_tokens, 0, 0, 0, 0],
         flagged: false,
+        children: 0,
     }];
     for step in &item.steps.all {
         number += usize::from(step.is_request);
@@ -91,6 +95,7 @@ pub fn strip(item: &Input, current: Option<usize>, available: usize) -> Option<V
     let width = total(scale);
 
     let mut lanes = vec![vec![' '; width]; LANES.len()];
+    let mut children = vec![' '; width];
     let mut starts = Vec::new();
     let mut at = 0;
     for group in &groups {
@@ -100,6 +105,12 @@ pub fn strip(item: &Input, current: Option<usize>, available: usize) -> Option<V
             lanes[lane][at..end].fill('▄');
             if group.flagged && lane == TOOL_CALL {
                 lanes[lane][at] = '!';
+            }
+            if lane == TOOL_CALL {
+                children[at..]
+                    .iter_mut()
+                    .take(group.children)
+                    .for_each(|cell| *cell = CHILD);
             }
             at = end;
         }
@@ -127,6 +138,11 @@ pub fn strip(item: &Input, current: Option<usize>, available: usize) -> Option<V
             (column(label, LABEL) + &blocks, spans)
         })
         .collect();
+    if !item.children.is_empty() {
+        let marks: String = children[first..last].iter().collect();
+        let spans = vec![(0, LABEL, DIM), (LABEL, last - first, BOLD)];
+        lines.insert(TOOL_CALL + 1, (column("Child", LABEL) + &marks, spans));
+    }
     lines.push(numbers(&groups, &starts, current, first..last, width));
     Some(lines)
 }
