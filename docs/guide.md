@@ -53,13 +53,7 @@ Views refresh every two seconds.
 - **In** counts all input tokens, including those read from the cache.
 - **Tools** counts calls started, not calls that succeeded.
 - **Child metrics** stay on the row of the subagent or child session and are never added to the parent's.
-- **Subagents** are listed under the input that started them, and again under each later input that messaged them. In older
-  logs that do not record their prompts, their work counts towards the input that started them, marked "Subagent:".
-- **Child sessions** are linked when a session runs `copilot -p …` and the log shows the child's session ID. More commands
-  may follow the prompt if the output has exactly one child session ID.
-- **If the log has no ID**, for example because the output went to a file, a child is linked only if it is the one session
-  that started while the command ran and has the same prompt. A prompt read from a file, such as `-p "$(cat brief.md)"`,
-  cannot be compared, so that child is not linked. `--session-id` or leaving Copilot's last lines in the output avoids this.
+- For which children are listed, and why one may be missing, see [How children are found](#how-children-are-found).
 
 ### Your input
 
@@ -93,6 +87,43 @@ A child session shows the same figures under **Session details**.
 If an input used subagents or started other sessions, they are listed below its usage with their own figures. Press `Enter`
 or `→` on one to open its page, and `←` to come back. In the timeline, a cyan `↳ started` line marks the request that
 started each one, and `↳ messaged` a later message to the same subagent.
+
+### How children are found
+
+An agent can hand over work in two ways, and they leave different evidence.
+
+| | Subagent | Child session |
+|---|---|---|
+| Started with | The `task` tool | A `copilot -p …` command |
+| Recorded in | The parent's log | A log of its own |
+| Linked by | IDs in the log, or the text of a later message | The child's session ID, or its start time and prompt |
+| In the session list | No, only inside its parent | Yes, under its parent if linked |
+
+**Subagents** are listed under the input that started them, and again under each later input that messaged them.
+
+- Copilot CLI starts some subagents itself. They are listed under your latest input at that point.
+- Some older logs do not record a subagent's prompt. Its work then counts towards an input, marked "Subagent:".
+
+**Child sessions** have no recorded parent, so the link comes from the command that started them:
+
+1. If the command's output shows exactly one child session ID, that session is linked. Copilot CLI prints the ID in its
+   closing `Resume` line.
+2. If the output has no ID, for example because it went to a file, a session is linked only if it started while the command
+   ran, or up to 10 seconds later, and has the same prompt. Variables in the prompt can stand for any text. A session ID
+   written out after `--session-id` is compared instead of the prompt.
+3. If more than one session or command could match, none is linked. A wrong link would be worse than a missing one.
+
+A child session is therefore listed on its own, not under its parent, if:
+
+- its prompt came from a file, as in `-p "$(cat brief.md)"`, and its ID is not in the output. The parent's log does not
+  record what the file said;
+- the same prompt was started several times at once, with no IDs in the output;
+- one command started several sessions. Only one session per command can be linked;
+- its prompt is almost all variables, which leaves too little text to compare, and its ID is not in the output;
+- it was started in some other way, such as by a script that the parent ran.
+
+To make sure that a child is linked, keep its `Resume` line in the command's output. For example, use `tee` or finish with
+`tail` if you also want the output in a file.
 
 ### What the model did
 
