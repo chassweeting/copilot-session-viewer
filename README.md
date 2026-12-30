@@ -56,6 +56,8 @@ copilot-sessions /path/to/session-directory
 copilot-sessions /path/to/events.jsonl
 ```
 
+To check which version you have, run `copilot-sessions --version`.
+
 ## Learn more
 
 - [Guide](docs/guide.md): a legend for the icons, times and figures, plus some shortcuts. We try to keep the screens

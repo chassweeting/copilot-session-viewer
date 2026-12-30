@@ -35,15 +35,16 @@ use screen::{Key, Screen};
 use session::read_snapshot;
 use tty::Tty;
 
-const USAGE: &str = "usage: copilot-sessions [-h] [session]";
+const USAGE: &str = "usage: copilot-sessions [-h] [-V] [session]";
 const HELP: &str = "
 Explore a Copilot CLI session locally without executing its contents.
 
 positional arguments:
-  session     events.jsonl file or session directory; omit to choose a local session
+  session        events.jsonl file or session directory; omit to choose a local session
 
 options:
-  -h, --help  show this help message and exit";
+  -h, --help     show this help message and exit
+  -V, --version  show the version and exit";
 
 fn run_app(screen: &mut Screen, direct_path: Option<&Path>) -> io::Result<()> {
     if let Some(path) = direct_path {
@@ -105,6 +106,10 @@ fn main() -> ExitCode {
         match arg.to_str() {
             Some("-h" | "--help") if options => {
                 println!("{USAGE}\n{HELP}");
+                return ExitCode::SUCCESS;
+            }
+            Some("-V" | "--version") if options => {
+                println!("copilot-sessions {}", env!("CARGO_PKG_VERSION"));
                 return ExitCode::SUCCESS;
             }
             Some("--") if options => options = false,
