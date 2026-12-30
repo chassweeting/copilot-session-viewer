@@ -130,7 +130,7 @@ pub fn table_values(item: &Input) -> [String; 9] {
         None => ("", timing.label.as_str()),
     };
     [
-        item.text.clone(),
+        item.title(),
         or(item.models.join(","), "?"),
         number(item.total(|u| u.input)),
         number(item.total(|u| u.output)),
@@ -226,7 +226,7 @@ pub fn table_row(
             .saturating_sub(3 + number.len() + char_len(&suffix))
             .max(1),
     };
-    let mut label = item.text.clone();
+    let mut label = item.title();
     if !item.children.is_empty() {
         let badge = child_badge(item.children.len());
         let used = 2 + char_len(style.branch) + char_len(&badge);

@@ -6,6 +6,7 @@ mod detail;
 mod ending;
 mod event;
 mod json;
+mod link;
 mod pattern;
 mod picker;
 mod screen;
@@ -28,6 +29,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use browse::browse;
+use link::Starts;
 use picker::{PickerFilter, SessionCache, choose_session};
 use screen::{Key, Screen};
 use session::read_snapshot;
@@ -45,7 +47,12 @@ options:
 
 fn run_app(screen: &mut Screen, direct_path: Option<&Path>) -> io::Result<()> {
     if let Some(path) = direct_path {
-        return browse(screen, read_snapshot(path)?, path, None);
+        return browse(
+            screen,
+            read_snapshot(path, &mut Starts::default())?,
+            path,
+            None,
+        );
     }
     let directory = call::home().join(".copilot/session-state");
     let mut cache = SessionCache::default();
@@ -54,7 +61,7 @@ fn run_app(screen: &mut Screen, direct_path: Option<&Path>) -> io::Result<()> {
     while let Some(path) = choose_session(screen, &directory, &mut cache, selected, &mut search)? {
         let session = cache.get(&path);
         selected = session.map(|session| session.id.clone());
-        match read_snapshot(&path) {
+        match read_snapshot(&path, &mut Starts::default()) {
             Ok(snapshot) => {
                 let route = session.map(|session| vec!["Sessions".into(), session.title.clone()]);
                 browse(screen, snapshot, &path, route)?;

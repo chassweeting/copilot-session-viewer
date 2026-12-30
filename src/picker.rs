@@ -15,6 +15,7 @@ use crate::browse::REFRESH;
 use crate::call::{parse_args, shell_id};
 use crate::event::{Signature, for_each_line, invalid, signature, user_text};
 use crate::json;
+use crate::link::{Starts, is_waiting, link_by_prompt};
 use crate::pattern::re;
 use crate::screen::{Key, REVERSE, Screen};
 use crate::search::{Edit, SearchField};
@@ -22,11 +23,17 @@ use crate::shell::Launches;
 use crate::sys;
 use crate::table::{child_badge, draw_breadcrumb, footer};
 use crate::text::{casefold, cell_width, char_len, column, column_with, file_name, safe_text};
+use crate::time::Stamp;
+
+/// Child session IDs, and whether the log names each one.
+type Children = HashMap<String, bool>;
 
 /// What the background index has found for a session.
 #[derive(Clone, Default)]
 struct Links {
-    children: HashSet<String>,
+    children: Children,
+    /// A launch is running, so its child may appear later.
+    waiting: bool,
     current: bool,
     warning: String,
 }
@@ -81,8 +88,11 @@ fn leading_type(line: &[u8]) -> Option<&[u8]> {
 }
 
 /// Find the child sessions that a log launched, parsing as few lines as possible.
-fn index_children(path: &Path, stopped: &AtomicBool) -> io::Result<HashSet<String>> {
-    let mut children = HashSet::new();
+fn index_children(
+    path: &Path,
+    starts: &mut Starts,
+    stopped: &AtomicBool,
+) -> io::Result<(Children, bool)> {
     let mut launches = Launches::default();
     for_each_line(path, |line, raw| {
         if stopped.load(Ordering::Relaxed) {
@@ -106,13 +116,14 @@ fn index_children(path: &Path, stopped: &AtomicBool) -> io::Result<HashSet<Strin
         let Some(call_id) = data["toolCallId"].as_str() else {
             return Ok(true);
         };
+        let when = event["timestamp"].as_str().and_then(Stamp::parse);
         match event["type"].as_str() {
             Some("tool.execution_start") => {
                 let args = parse_args(&data["arguments"]);
                 match data["toolName"].as_str() {
                     Some("bash") => {
                         if let Some(command) = args["command"].as_str() {
-                            launches.start(call_id, command, line);
+                            launches.start(call_id, command, line, when);
                         }
                     }
                     Some("read_bash") => {
@@ -124,16 +135,21 @@ fn index_children(path: &Path, stopped: &AtomicBool) -> io::Result<HashSet<Strin
                 }
             }
             Some("tool.execution_complete") => {
-                children.extend(launches.complete(call_id, data["result"]["content"].as_str()));
+                launches.complete(call_id, data["result"]["content"].as_str(), when);
             }
             _ => {}
         }
         Ok(true)
     })?;
-    Ok(children)
+    let mut launches = launches.all;
+    link_by_prompt(path, &mut launches, starts);
+    let waiting = launches.iter().any(is_waiting);
+    let linked = launches.into_iter().filter(|launch| launch.is_linked());
+    let children = linked.map(|launch| (launch.session, launch.verified));
+    Ok((children.collect(), waiting))
 }
 
-type Indexed = (PathBuf, io::Result<HashSet<String>>);
+type Indexed = (PathBuf, io::Result<(Children, bool)>);
 
 /// Indexes logs one at a time on a background thread.
 struct Indexer {
@@ -152,8 +168,9 @@ impl Indexer {
         let (done, results) = channel();
         let stop = stopped.clone();
         let worker = std::thread::spawn(move || {
+            let mut starts = Starts::default();
             for path in queue {
-                let children = index_children(&path, &stop);
+                let children = index_children(&path, &mut starts, &stop);
                 if stop.load(Ordering::Relaxed) || done.send((path, children)).is_err() {
                     return;
                 }
@@ -177,8 +194,9 @@ impl Indexer {
             };
             let mut links = session.links.borrow_mut();
             match result {
-                Ok(children) => {
+                Ok((children, waiting)) => {
                     links.children = children;
+                    links.waiting = waiting;
                     links.current = true;
                     links.warning.clear();
                 }
@@ -349,6 +367,7 @@ impl SessionCache {
             if unchanged || grew {
                 let known = session.links.borrow();
                 links.children = known.children.clone();
+                links.waiting = known.waiting;
                 links.current = unchanged && known.current;
             }
         }
@@ -438,21 +457,28 @@ struct Tree {
     matches: usize,
 }
 
-/// Map each child to its only parent, leaving out ambiguous links and cycles.
+/// Map each child to its only parent, leaving out ambiguous links and cycles. A
+/// parent whose log names the child takes precedence over one that only fits.
 fn find_owners(catalog: &[Rc<Session>]) -> HashMap<String, String> {
     let ids: HashSet<&str> = catalog.iter().map(|session| session.id.as_str()).collect();
-    let mut claims: HashMap<String, Option<String>> = HashMap::new();
-    for parent in catalog {
-        for child in &parent.links.borrow().children {
-            if ids.contains(child.as_str()) && *child != parent.id {
-                claims
-                    .entry(child.clone())
-                    .and_modify(|owner| *owner = None)
-                    .or_insert_with(|| Some(parent.id.clone()));
+    let mut claimed: HashMap<String, Option<String>> = HashMap::new();
+    for named in [true, false] {
+        let mut claims: HashMap<String, Option<String>> = HashMap::new();
+        for parent in catalog {
+            for (child, by_name) in &parent.links.borrow().children {
+                if *by_name == named && ids.contains(child.as_str()) && *child != parent.id {
+                    claims
+                        .entry(child.clone())
+                        .and_modify(|owner| *owner = None)
+                        .or_insert_with(|| Some(parent.id.clone()));
+                }
             }
         }
+        for (child, parent) in claims {
+            claimed.entry(child).or_insert(parent);
+        }
     }
-    let mut owners: HashMap<String, String> = claims
+    let mut owners: HashMap<String, String> = claimed
         .into_iter()
         .filter_map(|(child, parent)| Some((child, parent?)))
         .collect();
@@ -660,13 +686,23 @@ pub fn choose_session(
     let mut selected_id = selected_id;
     let mut selected = 0;
     let mut offset = 0;
-    let mut catalog = Vec::new();
+    let mut catalog: Vec<Rc<Session>> = Vec::new();
     let mut refreshed: Option<Instant> = None;
     // The search being typed, and what to restore if it is cancelled.
     let mut typing: Option<(SearchField, PickerFilter, Option<String>)> = None;
     loop {
         if refreshed.is_none_or(|at| at.elapsed() >= REFRESH) {
-            catalog = local_sessions(directory, cache);
+            let latest = local_sessions(directory, cache);
+            let changed =
+                |session: &Rc<Session>| !catalog.iter().any(|old| Rc::ptr_eq(old, session));
+            if latest.iter().any(changed) {
+                // One of these could be the child that a running launch started.
+                for session in &latest {
+                    let mut links = session.links.borrow_mut();
+                    links.current &= !links.waiting;
+                }
+            }
+            catalog = latest;
             refreshed = Some(Instant::now());
         }
         indexer.update(&catalog);

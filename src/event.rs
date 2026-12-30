@@ -9,12 +9,15 @@ use crate::json::{self, Value};
 use crate::text::safe_value;
 use crate::time::Stamp;
 
+#[derive(Clone, Debug)]
 pub struct Event {
     pub line: usize,
     pub kind: String,
     pub data: Value,
     pub when: Option<Stamp>,
     pub subagent: bool,
+    /// The subagent that this event belongs to, or an empty string.
+    pub agent: String,
 }
 
 pub fn invalid(message: impl Into<String>) -> io::Error {
@@ -74,6 +77,7 @@ pub fn for_each_event(
         let data = event.take("data");
         let logged = |id: &Value| id.as_str().is_some_and(|id| !id.is_empty());
         let subagent = logged(&event["agentId"]) || logged(&data["parentToolCallId"]);
+        let agent = event["agentId"].as_str().unwrap_or("").into();
         let (Some(kind), data @ Value::Object(_)) = (kind, data) else {
             return Err(fail("missing or invalid type or data"));
         };
@@ -83,6 +87,7 @@ pub fn for_each_event(
             data,
             when,
             subagent,
+            agent,
         })?;
         Ok(true)
     })

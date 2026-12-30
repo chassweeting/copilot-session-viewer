@@ -85,6 +85,11 @@ impl Stamp {
         })
     }
 
+    /// A time in UTC, from microseconds since 1970.
+    pub fn from_micros(micros: i64) -> Self {
+        Self { micros, offset: 0 }
+    }
+
     pub fn micros_since(self, earlier: Stamp) -> i64 {
         self.micros - earlier.micros
     }
