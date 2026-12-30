@@ -1769,3 +1769,19 @@ fn a_redirected_reviewer_is_linked_by_its_time_and_prompt() {
     assert!(linked(&[(CHILD, 9, prompt)]).is_empty());
     assert!(linked(&[(CHILD, 60, prompt)]).is_empty());
 }
+
+#[test]
+fn temporary_working_folders_are_marked() {
+    let cases = [
+        ("/private/tmp/demo/r", "temp: r"),
+        ("/tmp/r", "temp: r"),
+        ("/private/var/folders/ab/cd/T/tmp.X1", "temp: tmp.X1"),
+        ("/private/tmp", "tmp"),
+        ("/home/me/tmp/r", "r"),
+        ("/tmpfiles/r", "r"),
+        ("", "[unknown project]"),
+    ];
+    for (cwd, label) in cases {
+        assert_eq!(crate::picker::folder_label(cwd), label, "{cwd}");
+    }
+}

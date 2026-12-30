@@ -40,6 +40,9 @@ Views refresh every two seconds.
 | `?` | No recorded completion, an unreadable child log or an unknown metric |
 | `✓` | Completed tool call |
 
+In the session list, `temp:` before a working folder means that it is in the system's temporary folder, such as `/tmp`.
+These sessions are often tests that an agent ran.
+
 `Elapsed` is in seconds, measured from the input or the subagent's prompt. For a child session, it runs from start to shutdown.
 
 | Example | Meaning |

@@ -355,11 +355,7 @@ impl SessionCache {
             .find(|title| !title.is_empty())
             .unwrap_or_default()
             .to_string();
-        let project = [file_name(&cwd), &cwd, "[unknown project]"]
-            .into_iter()
-            .find(|project| !project.is_empty())
-            .unwrap_or_default()
-            .to_string();
+        let project = folder_label(&cwd);
         let mut links = Links::default();
         if let Some(((log, _), session)) = previous {
             let unchanged = *log == key.0;
@@ -604,6 +600,21 @@ fn picker_tree(
         matches: matches.len(),
         owners,
     }
+}
+
+/// The name of a working folder, marked if it is a temporary one.
+pub fn folder_label(cwd: &str) -> String {
+    let name = [file_name(cwd), cwd, "[unknown project]"]
+        .into_iter()
+        .find(|name| !name.is_empty())
+        .unwrap_or_default();
+    // macOS keeps these folders under /private, and logs can have either form.
+    let path = cwd.strip_prefix("/private").unwrap_or(cwd);
+    let temporary = path.starts_with("/tmp/")
+        || path.starts_with("/var/tmp/")
+        || path.starts_with("/var/folders/") && path.contains("/T/");
+    // The mark comes first so that shortening a long name does not hide it.
+    format!("{}{name}", if temporary { "temp: " } else { "" })
 }
 
 struct Columns {
