@@ -34,3 +34,10 @@ HOME="$PWD/demo" copilot-sessions
 `unicode` holds tables generated from Python's `unicodedata`.
 
 Run the tests with `cargo test`.
+
+## Releasing
+
+1. Update `version` in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, and merge.
+2. Tag that commit, for example `v0.3.0`, and push the tag. GitHub Actions then tests it, builds the Linux programs and
+   publishes the release.
+3. Update the [Homebrew formula](https://github.com/chassweeting/homebrew-tap#publishing-a-new-version).

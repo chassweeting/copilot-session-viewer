@@ -1,0 +1,59 @@
+# Tests every pull request. For a version tag, also publishes a release with Linux programs.
+name: Release
+
+on:
+  pull_request:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    strategy:
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    env:
+      # musl links everything in, so one program runs on any distribution.
+      TARGET: ${{ matrix.arch }}-unknown-linux-musl
+      ARCHIVE: copilot-sessions-linux-${{ matrix.arch }}.tar.gz
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the tag matches the version
+        if: github.ref_type == 'tag'
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: rustup toolchain install stable --profile minimal --target "$TARGET" && rustup default stable
+      - run: cargo test --locked --target "$TARGET"
+      - run: cargo build --release --locked --target "$TARGET"
+      - name: Package
+        run: |
+          tar -czf "$ARCHIVE" --owner=0 --group=0 -C "target/$TARGET/release" copilot-sessions
+          tar -xzOf "$ARCHIVE" > /tmp/copilot-sessions
+          chmod +x /tmp/copilot-sessions
+          /tmp/copilot-sessions --help
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.arch }}
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: linux
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - run: sha256sum copilot-sessions-*.tar.gz > SHA256SUMS
+      - run: >
+          gh release create "$GITHUB_REF_NAME" copilot-sessions-*.tar.gz SHA256SUMS
+          --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
