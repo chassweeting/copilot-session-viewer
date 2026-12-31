@@ -170,6 +170,19 @@ Expand it to read the summary. A `≈` below the coloured strip marks the same p
 finished. The agent usually keeps working while it is written, so no time is shown. A compaction that failed or was
 cancelled is listed with its reason but does not get a `≈` in the list of inputs or below the strip.
 
+The sizes on the left and the token columns on the right measure different things. For example:
+
+```text
+≈ Compacted 221,670 → 41,388 tokens      Cached 0   New in 217,109   Out 2,720
+```
+
+- **221,670 → 41,388** is the size of the agent's whole context, before and after.
+- **217,109 in and 2,720 out** is what the one request that wrote the summary used. It read nearly the whole conversation,
+  so its input is close to the first size. They differ a little because Copilot CLI estimates the context sizes.
+
+The context afterwards is much larger than the summary, because it also holds the system prompt, the tool definitions and
+the newest messages, which are kept as they were. The next request's input should be close to that second size.
+
 ## Renaming sessions
 
 Copilot often names a session after its first request, so the name can go stale when the work moves on. To change it, run
