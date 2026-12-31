@@ -34,11 +34,14 @@ pub fn elapsed(start: Option<Stamp>, end: Option<Stamp>) -> Option<f64> {
     (micros >= 0).then_some(micros as f64 / 1e6)
 }
 
-/// The text of a genuine user request, or an empty string.
+/// The text of a genuine user request, or an empty string. Copilot CLI also logs
+/// context that it adds, such as a loaded skill, as a user message.
 pub fn user_text(data: &Value) -> String {
     let text = safe_value(&data["content"]);
+    let source = data["source"].as_str().unwrap_or("");
+    let added = source == "memory" || source.starts_with("skill-");
     let injected = ["<system_reminder>", "<system_notification>", "<memories>"];
-    if data["source"] == "memory" || injected.iter().any(|tag| text.starts_with(tag)) {
+    if added || injected.iter().any(|tag| text.starts_with(tag)) {
         return String::new();
     }
     text

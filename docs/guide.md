@@ -64,6 +64,9 @@ These sessions are often tests that an agent ran.
 An input of more than 10 lines is cut to its first 6. Press `Enter` or `→` on **Your input** to read the rest, and `←` to
 collapse it again.
 
+Copilot CLI also logs text that it adds itself, such as the contents of a loaded skill, as user messages. These are not
+listed as inputs.
+
 ### How it ended
 
 An input's page says whether it got a final answer, was marked complete by the model, was interrupted, or stopped

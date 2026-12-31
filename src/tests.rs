@@ -1726,6 +1726,33 @@ fn usage_recorded_before_its_turn_is_known_is_claimed_by_the_message() {
 }
 
 #[test]
+fn a_loaded_skill_is_not_an_input_and_later_requests_still_count() {
+    let usage = |id: &str| {
+        format!(r#""usage":{{"accounting":{{"usageId":"{id}"}},"model":"m","inputTokens":7}}"#)
+    };
+    let skill = r#""interactionId":"i","source":"skill-tidy","content":"<skill-context>Tidy up.""#;
+    let dir = TempDir::new();
+    let log = dir.session(
+        "log",
+        &[
+            event("user.message", 0, r#""interactionId":"i","content":"Go""#),
+            event("assistant.turn_start", 1, r#""interactionId":"i""#),
+            message("a", 2, r#""interactionId":"i","content":"Loading.""#),
+            event("session.usage_record", 3, &usage("a")),
+            event("user.message", 4, skill),
+            event("assistant.turn_start", 5, r#""interactionId":"i""#),
+            message("b", 6, r#""interactionId":"i","content":"Done.""#),
+            event("session.usage_record", 7, &usage("b")),
+        ],
+    );
+    let snapshot = read_snapshot(&log, &mut Starts::default()).unwrap();
+    let inputs = snapshot.inputs.iter();
+    let rows: Vec<_> = inputs.map(|i| (i.text.as_str(), i.requests())).collect();
+    assert_eq!(rows, [("Go", 2)]);
+    assert_eq!(snapshot.unassigned, 0);
+}
+
+#[test]
 fn a_redirected_reviewer_is_linked_by_its_time_and_prompt() {
     const OTHER: &str = "87654321-1111-2222-3333-444444444444";
     let launch = r#"cd repo\nROOT=\"$(cd \"$X\" && pwd -P)\"\ncopilot -p \"Load the review skill and review PR #$PR against main\" > \"$ROOT/log\" 2>&1\necho done"#;
