@@ -1319,6 +1319,47 @@ fn arrows_move_between_items_and_scroll_through_long_text() {
 }
 
 #[test]
+fn the_strip_and_column_titles_stay_while_the_timeline_scrolls() {
+    let mut log = vec![
+        event("user.message", 0, r#""content":"Go""#),
+        event("assistant.turn_start", 0, ""),
+    ];
+    for n in 1..=40 {
+        let id = format!("r{n}");
+        log.push(request(&id, n));
+        log.push(message(&id, n, &format!(r#""content":"Reply {n:02}.""#)));
+    }
+    let dir = TempDir::new();
+    let path = dir.session("log", &log);
+    let mut keys = vec![Key::Enter];
+    keys.extend([Key::Down; 44]);
+    keys.extend([Key::Up; 39]);
+    keys.extend(typed("bq"));
+    // Only a tall screen has room for the strip.
+    for (height, above) in [(40, "Message"), (20, "")] {
+        let mut script = Script::new((height, 120), &keys);
+        script.browse(&path);
+        let frames = &script.frames[6..85];
+        for frame in frames {
+            let lines: Vec<&str> = frame.lines().collect();
+            let count = |text: &str| lines.iter().filter(|line| line.contains(text)).count();
+            assert_eq!(count("Cache  New in"), 1, "{frame}");
+            assert_eq!(count("›"), 2, "breadcrumb and cursor in:\n{frame}");
+            let titles = lines.iter().position(|line| line.contains("Cache  New in"));
+            let cursor = lines.iter().rposition(|line| line.starts_with('›'));
+            assert!(titles < cursor, "{frame}");
+            if !above.is_empty() {
+                assert_eq!(count(above), 1, "{frame}");
+            }
+        }
+        let at_end = |frame: &&String| frame.contains("Reply 40.") && !frame.contains("Reply 01.");
+        let last = frames.iter().find(at_end).unwrap();
+        let at = last.lines().position(|line| line.contains("Cache  New in"));
+        assert_eq!(at, Some(if above.is_empty() { 2 } else { 8 }), "{last}");
+    }
+}
+
+#[test]
 fn a_long_input_is_cut_until_expanded() {
     use Key::*;
     let frames = |height, count: usize, keys: &[Key]| {

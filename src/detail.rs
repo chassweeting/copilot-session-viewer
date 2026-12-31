@@ -95,9 +95,14 @@ pub struct Page {
     muted: HashMap<usize, Vec<(usize, usize)>>,
     /// Column, length and style of other coloured text.
     styled: HashMap<usize, Vec<(usize, usize, Attr)>>,
-    /// Rows of the strip, which stay in view while the timeline scrolls.
+    /// Rows of the strip.
     strip: Range<usize>,
-    pinned: bool,
+    /// The row of the timeline's column titles.
+    titles: Option<usize>,
+    /// Rows that stay at the top while the timeline scrolls under them.
+    pin: Range<usize>,
+    /// How many rows they cover at the current position.
+    covered: usize,
     visible: usize,
 }
 
@@ -786,7 +791,6 @@ impl Builder<'_> {
             self.page
                 .lines
                 .extend(lines.into_iter().map(|(line, _)| line));
-            self.push("");
         }
 
         let values: Vec<[String; 7]> = item
@@ -798,6 +802,7 @@ impl Builder<'_> {
         let (columns, room) = fit_columns(&STEP_COLUMNS, &values, STEP_INDENT, self.available);
         let titles = cells(&columns, STEP_COLUMNS.map(|(title, _)| title));
         let row = self.next();
+        self.page.titles = Some(row);
         self.push(format!(
             "     # {}{titles}",
             column_with("  Did", room + 1, false, "~")
@@ -1260,13 +1265,15 @@ impl DetailState {
         let mut page = builder.page;
         page.visible = height.saturating_sub(4).max(1);
         self.cursor = self.cursor.min(page.lines.len() - 1);
+        if let Some(titles) = page.titles.filter(|_| page.visible > 2) {
+            let strip = height >= PIN_HEIGHT && !page.strip.is_empty();
+            page.pin = if strip { page.strip.start } else { titles }..titles + 1;
+        }
         self.scroll(&page);
+        if self.offset >= page.pin.start {
+            page.covered = page.pin.len();
+        }
         if !page.strip.is_empty() {
-            page.pinned = height >= PIN_HEIGHT && self.offset > page.strip.start;
-            if page.pinned {
-                page.visible -= page.strip.len();
-                self.scroll(&page);
-            }
             let mut row = self.cursor;
             while !page.step_at.contains_key(&row)
                 && let Some(&owner) = page.enclosing.get(&row)
@@ -1325,10 +1332,17 @@ impl DetailState {
     /// Move the view as little as possible to show the item at the cursor.
     fn scroll(&mut self, page: &Page) {
         let end = page.item_end(self.cursor);
+        let top = if self.cursor >= page.pin.end {
+            self.cursor - page.pin.len()
+        } else if page.pin.contains(&self.cursor) {
+            page.pin.start
+        } else {
+            self.cursor
+        };
         self.offset = self
             .offset
             .max((end + 1).saturating_sub(page.visible))
-            .min(self.cursor)
+            .min(top)
             .min(page.lines.len().saturating_sub(page.visible));
     }
 
@@ -1336,12 +1350,8 @@ impl DetailState {
     pub fn draw(&self, page: &Page, screen: &mut Screen) -> String {
         let action = self.action(page);
         let available = screen.width.saturating_sub(3).max(1);
-        let pinned = if page.pinned {
-            page.strip.clone()
-        } else {
-            0..0
-        };
-        let shown = self.offset..page.lines.len().min(self.offset + page.visible);
+        let pinned = page.pin.clone().take(page.covered);
+        let shown = self.offset + page.covered..page.lines.len().min(self.offset + page.visible);
         for (y, index) in pinned.chain(shown).enumerate() {
             let (y, line) = (y + 2, &page.lines[index]);
             let current = index == self.cursor;
@@ -1400,7 +1410,8 @@ impl DetailState {
         }
         let (cursor, last) = (self.cursor, page.lines.len() - 1);
         let (focus, headings) = (&page.focus_stops, &page.heading_stops);
-        let half = (page.visible / 2).max(1);
+        let room = page.visible - page.covered;
+        let half = (room / 2).max(1);
         self.cursor = match key {
             Key::Char('[') | Key::ShiftUp => Page::before(headings, cursor).unwrap_or(cursor),
             Key::Char(']') | Key::ShiftDown => Page::after(headings, cursor).unwrap_or(cursor),
@@ -1419,10 +1430,10 @@ impl DetailState {
             Key::Up | Key::Char('k') => {
                 let previous = [focus, headings].map(|stops| Page::before(stops, cursor));
                 let previous = previous.into_iter().flatten().max().unwrap_or(0);
-                previous.max(self.offset.saturating_sub(half))
+                previous.max((self.offset + page.covered).saturating_sub(half))
             }
-            Key::PageDown => (cursor + page.visible).min(last),
-            Key::PageUp => cursor.saturating_sub(page.visible),
+            Key::PageDown => (cursor + room).min(last),
+            Key::PageUp => cursor.saturating_sub(room),
             _ => cursor,
         };
         true
@@ -1443,7 +1454,8 @@ impl DetailState {
 
     /// Scroll so that what the cursor just opened has room to show.
     fn reveal(&mut self, page: &Page) {
-        let top = self.cursor.saturating_sub(page.visible / 3);
+        let above = page.covered + (page.visible - page.covered) / 3;
+        let top = self.cursor.saturating_sub(above);
         self.offset = self.offset.max(top);
     }
 

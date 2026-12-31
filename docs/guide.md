@@ -142,8 +142,8 @@ lists the tools it called. Expand a row to read the whole message, then a tool c
 commands and results are cut to their first and last ten lines, and very long lines are shortened.
 
 The coloured strip shows the order of the work: your input, then the model's thinking and messages, its tool calls and
-their results. It stays at the top as you scroll if the terminal has at least 30 rows, and highlights the number of the
-selected request. Wider blocks mean more tokens, not more time, so a long wait takes no extra room. Widths are square
+their results. The number of the selected request is highlighted. The strip and the column titles stay at the top as you
+scroll, or only the titles if the terminal has fewer than 30 rows. Wider blocks mean more tokens, not more time, so a long wait takes no extra room. Widths are square
 roots, to keep small steps visible. Thinking and tool result sizes come from the log where it records them; the others are
 estimated from the length of the text. A `◆` in the **Child** row marks a request that started or messaged a subagent
 or child session, one for each. It is always the same width, because the child's tokens are not part of this input. The tool call
