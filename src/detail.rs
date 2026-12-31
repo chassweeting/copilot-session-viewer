@@ -8,7 +8,7 @@ use crate::call::Call;
 use crate::ending::{Outcome, answer, checked, edited_files, last_request, outcome};
 use crate::event::{elapsed, iso_format};
 use crate::pattern::re;
-use crate::screen::{Attr, BLUE, BOLD, CYAN, DIM, Key, REVERSE, Screen, YELLOW};
+use crate::screen::{Attr, BLUE, BOLD, CYAN, DIM, Key, MAGENTA, REVERSE, Screen, YELLOW};
 use crate::session::{Child, Input, session_elapsed};
 use crate::step::{Compaction, Step, Usage};
 use crate::strip::strip;
@@ -569,11 +569,20 @@ impl Builder<'_> {
         if used.is_empty() {
             return;
         }
+        let (mut request, mut after) = (0, Vec::new());
+        for step in &self.item.steps.all {
+            request += usize::from(step.is_request);
+            if step.compaction.as_ref().is_some_and(|c| c.succeeded) {
+                after.push(request.to_string());
+            }
+        }
+        let plural = if after.len() == 1 { "" } else { "s" };
         let total = |count: fn(&Usage) -> Option<u64>| used.iter().map(|u| count(u)).sum();
         let text = format!(
-            "{} credits more · compacted {} · {} tokens in, {} out",
-            credits(total(|u| u.nano_credits)),
+            "{}, after request{plural} {} · {} credits more · {} tokens in, {} out",
             times(used.len()),
+            after.join(", "),
+            credits(total(|u| u.nano_credits)),
             number(total(|u| u.input)),
             number(total(|u| u.output))
         );
@@ -752,6 +761,9 @@ impl Builder<'_> {
             if !item.children.is_empty() {
                 key += " ◆ marks a child.";
             }
+            if item.steps.compactions().next().is_some() {
+                key += " ≈ marks a compaction.";
+            }
             self.page.lines.extend(wrap_words(&key, self.available));
             for row in row..self.next() {
                 self.page
@@ -819,6 +831,13 @@ impl Builder<'_> {
             }
             self.page.focus_stops.push(start);
             let end = self.next();
+            if step.compaction.is_some() {
+                for row in start..end {
+                    let size = room.min(cell_width(&self.page.lines[row]) - STEP_INDENT);
+                    let style = (STEP_INDENT, size, MAGENTA | BOLD);
+                    self.page.styled.insert(row, vec![style]);
+                }
+            }
             for row in end - item.launched(step).count()..end {
                 let size = cell_width(&self.page.lines[row]) - STEP_INDENT;
                 self.page

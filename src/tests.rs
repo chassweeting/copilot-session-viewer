@@ -1816,8 +1816,11 @@ fn a_compaction_expands_to_its_summary_and_is_counted_apart() {
         "{list}"
     );
     let page = &script.frames[1];
-    let cost = "11.1 credits more · compacted once · 200,000 tokens in, 4,000 out";
+    let cost = "once, after request 1 · 11.1 credits more · 200,000 tokens in, 4,000 out";
     assert!(page.contains(cost), "{page}");
+    let numbers = page.lines().find(|line| line.trim().starts_with("1 "));
+    let numbers: Vec<&str> = numbers.unwrap().split_whitespace().collect();
+    assert_eq!(numbers, ["1", "≈", "2"], "{page}");
     let row = line_with(page, "≈ Compacted 218,000");
     assert!(
         row.contains("▸ ≈ Compacted 218,000 → 60,000 tokens"),

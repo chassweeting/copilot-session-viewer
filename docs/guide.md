@@ -86,7 +86,7 @@ This adds up the whole input. **Cached** and **New** split the input tokens into
 The percentage beside the model time is its share of the elapsed time. `×2` after a skill means that it was loaded twice.
 A child session shows the same figures under **Session details**.
 
-**Compaction** appears if the conversation was compacted. Its tokens and credits are extra, not part of the figures above
+**Compaction** appears if the conversation was compacted, and says after which requests. Its tokens and credits are extra, not part of the figures above
 or of the totals in the lists.
 
 ### Subagents and child sessions
@@ -166,7 +166,7 @@ When a conversation nears the model's limit, Copilot CLI replaces the older mess
 from that summary, so it no longer sees details that the summary left out. Look here if it seems to have forgotten something.
 
 The timeline shows each one as `≈ Compacted`, with the size of the conversation before and after if the log records both.
-Expand it to read the summary. It is listed at the point where the summary was finished. The agent usually keeps working
+Expand it to read the summary. A `≈` below the coloured strip marks the same point. It is listed at the point where the summary was finished. The agent usually keeps working
 while it is written, so no time is shown. A compaction that failed or was cancelled is listed with its reason but
 does not get the `≈` mark in the list of inputs.
 

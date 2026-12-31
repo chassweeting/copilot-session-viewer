@@ -9,7 +9,7 @@ use std::time::Duration;
 use crate::detail::DetailState;
 use crate::link::Starts;
 use crate::picker::workspace_metadata;
-use crate::screen::{BOLD, CYAN, DIM, Key, REVERSE, Screen, YELLOW};
+use crate::screen::{BOLD, CYAN, DIM, Key, MAGENTA, REVERSE, Screen, YELLOW};
 use crate::search::{Edit, SearchField};
 use crate::session::{ChildCache, Input, Snapshot, child_row, refresh_snapshot, session_elapsed};
 use crate::table::{
@@ -263,7 +263,7 @@ impl Browser<'_> {
             let shown: String = shown.chars().skip(at).collect();
             let end = x + 2 + at + char_len(mark);
             if !mark.is_empty() && shown.starts_with(mark) && end < width {
-                screen.style(y, x + 2 + at, char_len(mark), attr | DIM);
+                screen.style(y, x + 2 + at, char_len(mark), attr | MAGENTA | BOLD);
             }
         }
         if self.snapshot.unassigned > 0 {
