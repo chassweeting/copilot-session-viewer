@@ -31,7 +31,9 @@ pub fn outcome(item: &Input) -> Outcome {
     };
     // Without an interaction ID, an abort is only a note at the end.
     let aborted = |step: &Step| step.note == INTERRUPTED;
-    if item.interrupted || item.steps.all.last().is_some_and(aborted) {
+    // A summary can be finished after the work has ended.
+    let last = item.steps.all.iter().rfind(|s| s.compaction.is_none());
+    if item.interrupted || last.is_some_and(aborted) {
         Outcome::Interrupted
     } else if answer(item).is_some() {
         Outcome::Answered

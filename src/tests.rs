@@ -1785,3 +1785,102 @@ fn temporary_working_folders_are_marked() {
         assert_eq!(crate::picker::folder_label(cwd), label, "{cwd}");
     }
 }
+
+fn compaction(second: usize) -> String {
+    event(
+        "session.compaction_complete",
+        second,
+        r#""success":true,"trigger":"auto","preCompactionTokens":218000,"postCompactionTokens":60000,"preCompactionMessagesLength":76,"summaryContent":"<overview>\nParser half done.\n</overview>","compactionTokensUsed":{"model":"m","inputTokens":200000,"outputTokens":4000,"cacheReadTokens":150000,"copilotUsage":{"totalNanoAiu":11100000000}}"#,
+    )
+}
+
+#[test]
+fn a_compaction_expands_to_its_summary_and_is_counted_apart() {
+    use Key::*;
+    let dir = TempDir::new();
+    let mut log = timeline_log().to_vec();
+    let before = parse(&log);
+    log.insert(8, compaction(9));
+    let after = parse(&log);
+    let totals =
+        |inputs: &[Rc<Input>]| (inputs[0].requests(), crate::table::table_values(&inputs[0]));
+    assert_eq!(totals(&after), totals(&before));
+
+    let path = dir.session("log", &log);
+    let keys = [Enter, Tab, Tab, Right, Char('q'), Char('q')];
+    let mut script = Script::new((60, 150), &keys);
+    script.browse(&path);
+    let list = &script.frames[0];
+    assert!(
+        list.contains("≈ Go") && list.contains("≈ Compacted once"),
+        "{list}"
+    );
+    let page = &script.frames[1];
+    let cost = "11.1 credits more · compacted once · 200,000 tokens in, 4,000 out";
+    assert!(page.contains(cost), "{page}");
+    let row = line_with(page, "≈ Compacted 218,000");
+    assert!(
+        row.contains("▸ ≈ Compacted 218,000 → 60,000 tokens"),
+        "{row}"
+    );
+    assert!(row.contains("150,000 50,000 4,000 11.1"), "{row}");
+    assert!(!page.contains("Parser half done."));
+    let open = &script.frames[4];
+    assert!(
+        open.contains("Parser half done.") && open.contains("76 messages before"),
+        "{open}"
+    );
+}
+
+#[test]
+fn compaction_marks_line_up_and_leave_out_failures() {
+    let dir = TempDir::new();
+    let failed = event(
+        "session.compaction_complete",
+        6,
+        r#""success":false,"error":"Compaction Cancelled""#,
+    );
+    let log = [
+        event("user.message", 0, r#""content":"First""#),
+        compaction(1),
+        compaction(2),
+        event("user.message", 3, r#""content":"Second""#),
+        compaction(4),
+        event("user.message", 5, r#""content":"Third""#),
+        failed,
+    ];
+    let path = dir.session("log", &log);
+    let keys = [Key::Char('G'), Key::Enter, Key::Char('q'), Key::Char('q')];
+    let mut script = Script::new((30, 150), &keys);
+    script.browse(&path);
+    let list = &script.frames[0];
+    assert!(
+        list.contains("≈2 First") && list.contains("≈  Second"),
+        "{list}"
+    );
+    let column = |text: &str| {
+        let line = list.lines().find(|line| line.contains(text)).unwrap();
+        line[..line.find(text).unwrap()].chars().count()
+    };
+    for text in ["Second", "Third"] {
+        assert_eq!(column(text), column("Input"), "{list}");
+    }
+    assert!(!script.frames[1].contains("Compacted"));
+    let page = &script.frames[2];
+    assert!(
+        page.contains("≈ Compaction failed: Compaction Cancelled"),
+        "{page}"
+    );
+}
+
+#[test]
+fn a_compaction_belongs_to_the_agent_whose_conversation_it_was() {
+    let dir = TempDir::new();
+    let path = linked_sessions(&dir);
+    append(&dir.0.join(CHILD).join("events.jsonl"), &compaction(6));
+    let mut script = Script::new((40, 150), &[Key::Right, Key::Char('q')]);
+    script.browse(&path);
+    assert!(!script.frames[0].contains('≈'));
+    let list = &script.frames[1];
+    assert!(list.contains("≈ check"), "{list}");
+}

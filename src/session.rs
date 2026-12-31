@@ -240,6 +240,12 @@ impl Reader {
             "user.message" => self.user_message(event, interaction),
             "assistant.turn_start" => self.turn_start(event, interaction),
             "tool.execution_complete" => self.tool_complete(event),
+            "session.compaction_complete" => {
+                let track = self.track(event);
+                if let Some(owner) = track.active.or(track.latest) {
+                    self.inputs[owner].steps.add_compaction(event);
+                }
+            }
             "assistant.turn_end"
             | "assistant.message"
             | "session.usage_record"
@@ -726,6 +732,7 @@ impl ChildReader {
                 }
             }
             "skill.invoked" | "skill.invoked_ref" => item.add_skill(event),
+            "session.compaction_complete" => item.steps.add_compaction(event),
             _ => {}
         }
         Ok(())
@@ -804,6 +811,8 @@ fn activity_name(kind: &str) -> &str {
         "assistant.turn_end" => "assistant turn ended",
         "assistant.message" => "assistant message",
         "session.usage_record" => "model usage recorded",
+        "session.compaction_start" => "compaction started",
+        "session.compaction_complete" => "compaction ended",
         "skill.invoked" | "skill.invoked_ref" => "skill invoked",
         other => other,
     }

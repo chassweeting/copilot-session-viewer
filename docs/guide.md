@@ -39,6 +39,7 @@ Views refresh every two seconds.
 | `!` | Outstanding tool warning, or unreadable metadata in the picker. A matching successful retry or recheck clears a tool warning |
 | `?` | No recorded completion, an unreadable child log or an unknown metric |
 | `✓` | Completed tool call |
+| `≈` | The conversation was compacted during this input. `≈2` means twice |
 
 In the session list, `temp:` before a working folder means that it is in the system's temporary folder, such as `/tmp`.
 These sessions are often tests that an agent ran.
@@ -84,6 +85,9 @@ None of this proves that an answer is correct.
 This adds up the whole input. **Cached** and **New** split the input tokens into those read from the cache and the rest.
 The percentage beside the model time is its share of the elapsed time. `×2` after a skill means that it was loaded twice.
 A child session shows the same figures under **Session details**.
+
+**Compaction** appears if the conversation was compacted. Its tokens and credits are extra, not part of the figures above
+or of the totals in the lists.
 
 ### Subagents and child sessions
 
@@ -155,6 +159,16 @@ Each request sends the whole conversation again, so ten short requests in a long
 tokens. Narrow terminals drop some columns; expanding a row still shows those figures. Logs from older Copilot CLI
 versions may not record usage. Models often don't say why they did something, and most reasoning can't be read from the
 log, so the row then shows only what happened.
+
+### Compactions
+
+When a conversation nears the model's limit, Copilot CLI replaces the older messages with a summary. The model then works
+from that summary, so it no longer sees details that the summary left out. Look here if it seems to have forgotten something.
+
+The timeline shows each one as `≈ Compacted`, with the size of the conversation before and after if the log records both.
+Expand it to read the summary. It is listed at the point where the summary was finished. The agent usually keeps working
+while it is written, so no time is shown. A compaction that failed or was cancelled is listed with its reason but
+does not get the `≈` mark in the list of inputs.
 
 ## Renaming sessions
 
