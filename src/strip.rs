@@ -25,6 +25,7 @@ struct Group {
     tokens: [u64; LANES.len()],
     flagged: bool,
     children: usize,
+    compacted: bool,
 }
 
 fn group(step: &Step, number: Option<usize>, item: &Input) -> Group {
@@ -49,6 +50,7 @@ fn group(step: &Step, number: Option<usize>, item: &Input) -> Group {
         ],
         flagged: calls().any(|call| call.flagged),
         children: item.launched(step).count(),
+        compacted: step.compaction.as_ref().is_some_and(|c| c.succeeded),
     }
 }
 
@@ -66,6 +68,15 @@ impl Group {
         let mut lengths = self.tokens.map(|tokens| length(tokens, scale));
         lengths[TOOL_CALL] = lengths[TOOL_CALL].max(self.children);
         lengths
+    }
+
+    /// Room for the mark of a compaction, and a space before the next number.
+    fn mark(&self) -> usize {
+        if self.compacted { 2 } else { 0 }
+    }
+
+    fn width(&self, scale: f64) -> usize {
+        self.lengths(scale).iter().sum::<usize>() + self.mark()
     }
 }
 
@@ -85,6 +96,7 @@ pub fn strip(item: &Input, current: Option<usize>, available: usize) -> Option<V
         tokens: [item.prompt_tokens, 0, 0, 0, 0],
         flagged: false,
         children: 0,
+        compacted: false,
     }];
     for step in &item.steps.all {
         number += usize::from(step.is_request);
@@ -94,7 +106,7 @@ pub fn strip(item: &Input, current: Option<usize>, available: usize) -> Option<V
 
     // Shrink the blocks to fit, then scroll rather than lose their proportions.
     let mut scale = 2.0;
-    let total = |scale| -> usize { groups.iter().flat_map(|group| group.lengths(scale)).sum() };
+    let total = |scale| -> usize { groups.iter().map(|group| group.width(scale)).sum() };
     while total(scale) > room && scale < 14.0 {
         scale *= 1.2;
     }
@@ -117,6 +129,7 @@ pub fn strip(item: &Input, current: Option<usize>, available: usize) -> Option<V
             }
             at = end;
         }
+        at += group.mark();
     }
     let first = match current {
         Some(current) => starts[current]
@@ -150,7 +163,7 @@ pub fn strip(item: &Input, current: Option<usize>, available: usize) -> Option<V
     Some(lines)
 }
 
-/// Request numbers below their blocks, where they fit.
+/// Request numbers below their blocks, where they fit, and a mark for each compaction.
 fn numbers(
     groups: &[Group],
     starts: &[usize],
@@ -161,21 +174,28 @@ fn numbers(
     let size = shown.len();
     let mut row = vec![' '; size];
     let mut spans = vec![(0, LABEL + size, DIM)];
-    let others = (0..groups.len()).filter(|&i| Some(i) != current);
-    for i in current.into_iter().chain(others) {
-        let Some(label) = groups[i].number.map(|number| number.to_string()) else {
-            continue;
+    // Numbers give way to the selected one, and then to compactions.
+    let mut order: Vec<usize> = (0..groups.len()).collect();
+    order.sort_by_key(|&i| (Some(i) != current, !groups[i].compacted));
+    for i in order {
+        let label = match groups[i].number {
+            Some(number) => number.to_string(),
+            None if groups[i].compacted => "≈".into(),
+            None => continue,
         };
-        if !shown.contains(&starts[i]) || label.len() > size {
+        let length = label.chars().count();
+        if !shown.contains(&starts[i]) || length > size {
             continue;
         }
-        let at = (starts[i] - shown.start).min(size - label.len());
-        let around = at.saturating_sub(1)..(at + label.len() + 1).min(size);
+        let at = (starts[i] - shown.start).min(size - length);
+        let around = at.saturating_sub(1)..(at + length + 1).min(size);
         if row[around].iter().any(|&c| c != ' ') {
             continue;
         }
         if Some(i) == current {
-            spans.push((LABEL + at, label.len(), REVERSE));
+            spans.push((LABEL + at, length, REVERSE));
+        } else if groups[i].compacted {
+            spans.push((LABEL + at, length, CYAN));
         }
         for (cell, c) in row[at..].iter_mut().zip(label.chars()) {
             *cell = c;

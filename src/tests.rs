@@ -1726,6 +1726,33 @@ fn usage_recorded_before_its_turn_is_known_is_claimed_by_the_message() {
 }
 
 #[test]
+fn a_loaded_skill_is_not_an_input_and_later_requests_still_count() {
+    let usage = |id: &str| {
+        format!(r#""usage":{{"accounting":{{"usageId":"{id}"}},"model":"m","inputTokens":7}}"#)
+    };
+    let skill = r#""interactionId":"i","source":"skill-tidy","content":"<skill-context>Tidy up.""#;
+    let dir = TempDir::new();
+    let log = dir.session(
+        "log",
+        &[
+            event("user.message", 0, r#""interactionId":"i","content":"Go""#),
+            event("assistant.turn_start", 1, r#""interactionId":"i""#),
+            message("a", 2, r#""interactionId":"i","content":"Loading.""#),
+            event("session.usage_record", 3, &usage("a")),
+            event("user.message", 4, skill),
+            event("assistant.turn_start", 5, r#""interactionId":"i""#),
+            message("b", 6, r#""interactionId":"i","content":"Done.""#),
+            event("session.usage_record", 7, &usage("b")),
+        ],
+    );
+    let snapshot = read_snapshot(&log, &mut Starts::default()).unwrap();
+    let inputs = snapshot.inputs.iter();
+    let rows: Vec<_> = inputs.map(|i| (i.text.as_str(), i.requests())).collect();
+    assert_eq!(rows, [("Go", 2)]);
+    assert_eq!(snapshot.unassigned, 0);
+}
+
+#[test]
 fn a_redirected_reviewer_is_linked_by_its_time_and_prompt() {
     const OTHER: &str = "87654321-1111-2222-3333-444444444444";
     let launch = r#"cd repo\nROOT=\"$(cd \"$X\" && pwd -P)\"\ncopilot -p \"Load the review skill and review PR #$PR against main\" > \"$ROOT/log\" 2>&1\necho done"#;
@@ -1784,4 +1811,146 @@ fn temporary_working_folders_are_marked() {
     for (cwd, label) in cases {
         assert_eq!(crate::picker::folder_label(cwd), label, "{cwd}");
     }
+}
+
+fn compaction(second: usize) -> String {
+    event(
+        "session.compaction_complete",
+        second,
+        r#""success":true,"trigger":"auto","preCompactionTokens":218000,"postCompactionTokens":60000,"preCompactionMessagesLength":76,"summaryContent":"<overview>\nParser half done.\n</overview>","compactionTokensUsed":{"model":"m","inputTokens":200000,"outputTokens":4000,"cacheReadTokens":150000,"copilotUsage":{"totalNanoAiu":11100000000}}"#,
+    )
+}
+
+#[test]
+fn a_compaction_expands_to_its_summary_and_is_counted_apart() {
+    use Key::*;
+    let dir = TempDir::new();
+    let mut log = timeline_log().to_vec();
+    let before = parse(&log);
+    log.insert(8, compaction(9));
+    let after = parse(&log);
+    let totals =
+        |inputs: &[Rc<Input>]| (inputs[0].requests(), crate::table::table_values(&inputs[0]));
+    assert_eq!(totals(&after), totals(&before));
+
+    let path = dir.session("log", &log);
+    let keys = [Enter, Tab, Tab, Right, Char('q'), Char('q')];
+    let mut script = Script::new((60, 150), &keys);
+    script.browse(&path);
+    log.insert(1, compaction(0));
+    log.insert(9, compaction(9));
+    let early = dir.session("early", &log);
+    let mut second = Script::new((60, 150), &[Enter, Char('q'), Char('q')]);
+    second.browse(&early);
+    let place = "3 times, before any request and after request 1 · ";
+    assert!(second.frames[1].contains(place), "{}", second.frames[1]);
+
+    let list = &script.frames[0];
+    assert!(
+        list.contains("≈ Go") && list.contains("≈ Compacted once"),
+        "{list}"
+    );
+    let page = &script.frames[1];
+    let cost = "once, after request 1 · 11.1 credits more · 200,000 tokens in, 4,000 out";
+    assert!(page.contains(cost), "{page}");
+    let numbers = page.lines().find(|line| line.trim().starts_with("1 "));
+    let numbers: Vec<&str> = numbers.unwrap().split_whitespace().collect();
+    assert_eq!(numbers, ["1", "≈", "2"], "{page}");
+    let row = line_with(page, "≈ Compacted 218,000");
+    assert!(
+        row.contains("▸ ≈ Compacted 218,000 → 60,000 tokens"),
+        "{row}"
+    );
+    assert!(row.contains("150,000 50,000 4,000 11.1"), "{row}");
+    assert!(!page.contains("Parser half done."));
+    let open = &script.frames[4];
+    assert!(
+        open.contains("Parser half done.") && open.contains("76 messages before"),
+        "{open}"
+    );
+}
+
+#[test]
+fn compaction_marks_line_up_and_leave_out_failures() {
+    let dir = TempDir::new();
+    let failed = event(
+        "session.compaction_complete",
+        6,
+        r#""success":false,"error":"Compaction Cancelled""#,
+    );
+    let log = [
+        event("user.message", 0, r#""content":"First""#),
+        compaction(1),
+        compaction(2),
+        event("user.message", 3, r#""content":"Second""#),
+        compaction(4),
+        event("user.message", 5, r#""content":"Third""#),
+        failed,
+    ];
+    let path = dir.session("log", &log);
+    let keys = [Key::Char('G'), Key::Enter, Key::Char('q'), Key::Char('q')];
+    let mut script = Script::new((30, 150), &keys);
+    script.browse(&path);
+    let list = &script.frames[0];
+    assert!(
+        list.contains("≈2 First") && list.contains("≈  Second"),
+        "{list}"
+    );
+    let column = |text: &str| {
+        let line = list.lines().find(|line| line.contains(text)).unwrap();
+        line[..line.find(text).unwrap()].chars().count()
+    };
+    for text in ["Second", "Third"] {
+        assert_eq!(column(text), column("Input"), "{list}");
+    }
+    assert!(!script.frames[1].contains("Compacted"));
+    let page = &script.frames[2];
+    assert!(
+        page.contains("≈ Compaction failed: Compaction Cancelled"),
+        "{page}"
+    );
+}
+
+#[test]
+fn a_compaction_belongs_to_the_agent_whose_conversation_it_was() {
+    let dir = TempDir::new();
+    let path = linked_sessions(&dir);
+    append(&dir.0.join(CHILD).join("events.jsonl"), &compaction(6));
+    let mut script = Script::new((40, 150), &[Key::Right, Key::Char('q')]);
+    script.browse(&path);
+    assert!(!script.frames[0].contains('≈'));
+    let list = &script.frames[1];
+    assert!(list.contains("≈ check"), "{list}");
+}
+
+#[test]
+fn a_compaction_follows_the_work_when_a_new_input_arrives_meanwhile() {
+    let user = |second, id: &str| {
+        let data = format!(r#""content":"Go","interactionId":"i","messageId":"{id}""#);
+        event("user.message", second, &data)
+    };
+    let turn = |second| event("assistant.turn_start", second, r#""interactionId":"i""#);
+    let reply = |id: &str, second, origin: &str| {
+        let data =
+            format!(r#""content":"Hm.","interactionId":"i","originatingMessageId":"{origin}""#);
+        message(id, second, &data)
+    };
+    let inputs = parse(&[
+        user(0, "first"),
+        turn(1),
+        reply("one", 2, "first"),
+        user(3, "second"),
+        turn(4),
+        compaction(5),
+        reply("two", 6, "first"),
+        turn(7),
+        reply("three", 8, "second"),
+        compaction(9),
+        compaction(10),
+    ]);
+    let counts: Vec<_> = inputs
+        .iter()
+        .map(|input| input.steps.compactions().count())
+        .collect();
+    assert_eq!(counts, [1, 2]);
 }

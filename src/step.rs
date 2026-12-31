@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use crate::call::Call;
 use crate::event::{Event, elapsed};
 use crate::json::Value;
-use crate::text::{log_lines, safe_value};
+use crate::text::{log_lines, number, safe_text, safe_value};
 
 /// The note for a recorded abort.
 pub const INTERRUPTED: &str = "Interrupted";
@@ -40,6 +40,18 @@ impl Usage {
     }
 }
 
+/// The older part of a conversation being replaced with a summary.
+#[derive(Clone, Debug, Default)]
+pub struct Compaction {
+    pub succeeded: bool,
+    pub trigger: String,
+    pub messages: Option<u64>,
+    pub model: String,
+    /// What writing the summary used, which no usage record includes.
+    pub usage: Usage,
+    pub summary: Vec<String>,
+}
+
 /// One model request and the calls it made. Calls that no request claims are
 /// grouped by turn, and other events are notes.
 #[derive(Clone, Debug, Default)]
@@ -59,6 +71,7 @@ pub struct Step {
     /// Indexes into the input's `tools`.
     pub calls: Vec<usize>,
     pub note: String,
+    pub compaction: Option<Compaction>,
 }
 
 impl Step {
@@ -183,6 +196,38 @@ impl Steps {
     pub fn add_note(&mut self, event: &Event, note: String) {
         let step = self.add(event, false);
         self.all[step].note = note;
+    }
+
+    pub fn add_compaction(&mut self, event: &Event) {
+        let data = &event.data;
+        let succeeded = data["success"] == Value::Bool(true);
+        let note = if succeeded {
+            let before = number(data["preCompactionTokens"].as_u64());
+            match data["postCompactionTokens"].as_u64() {
+                Some(after) => format!("≈ Compacted {before} → {} tokens", number(Some(after))),
+                None => format!("≈ Compacted {before} tokens"),
+            }
+        } else {
+            let error = data["error"].as_str().unwrap_or("no reason recorded");
+            format!("≈ Compaction failed: {}", safe_text(error))
+        };
+        let used = &data["compactionTokensUsed"];
+        let step = self.add(event, false);
+        self.all[step].note = note;
+        self.all[step].compaction = Some(Compaction {
+            succeeded,
+            trigger: safe_value(&data["trigger"]),
+            messages: data["preCompactionMessagesLength"].as_u64(),
+            model: safe_value(&used["model"]),
+            usage: Usage::new(used),
+            summary: log_lines(data["summaryContent"].as_str().unwrap_or("")),
+        });
+    }
+
+    /// The compactions that replaced part of the conversation.
+    pub fn compactions(&self) -> impl Iterator<Item = &Compaction> {
+        let all = self.all.iter().filter_map(|step| step.compaction.as_ref());
+        all.filter(|compaction| compaction.succeeded)
     }
 
     pub fn usage(&self) -> impl Iterator<Item = &Usage> {

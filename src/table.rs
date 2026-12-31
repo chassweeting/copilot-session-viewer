@@ -197,9 +197,11 @@ fn table_line(values: &[&str; 10], layout: &TableLayout) -> String {
     cells.join(" ")
 }
 
-pub fn table_header(layout: &TableLayout, tree: bool) -> String {
+/// The header, with a number of columns before the text of each input.
+pub fn table_header(layout: &TableLayout, indent: usize) -> String {
     let mut headers = HEADERS;
-    headers[1] = if tree { "     Input" } else { "  Input" };
+    let title = format!("  {:indent$}Input", "");
+    headers[1] = &title;
     table_line(&headers, layout)
 }
 
@@ -245,6 +247,24 @@ pub fn table_row(
     }
     cells[1] = &label;
     table_line(&cells, layout)
+}
+
+/// A mark for each input whose conversation was compacted, with a count if needed.
+pub fn compaction_mark(item: &Input) -> String {
+    match item.steps.compactions().count() {
+        0 => String::new(),
+        1 => "≈".into(),
+        count => format!("≈{count}"),
+    }
+}
+
+/// How often something happened.
+pub fn times(count: usize) -> String {
+    match count {
+        1 => "once".into(),
+        2 => "twice".into(),
+        _ => format!("{count} times"),
+    }
 }
 
 pub fn child_badge(count: usize) -> String {

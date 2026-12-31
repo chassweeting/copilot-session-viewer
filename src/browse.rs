@@ -13,8 +13,8 @@ use crate::screen::{BOLD, CYAN, DIM, Key, REVERSE, Screen, YELLOW};
 use crate::search::{Edit, SearchField};
 use crate::session::{ChildCache, Input, Snapshot, child_row, refresh_snapshot, session_elapsed};
 use crate::table::{
-    Order, RowStyle, Status, draw_breadcrumb, footer, order_inputs, table_header, table_layout,
-    table_row, table_values, tool_status,
+    Order, RowStyle, Status, compaction_mark, draw_breadcrumb, footer, order_inputs, table_header,
+    table_layout, table_row, table_values, times, tool_status,
 };
 use crate::text::{casefold, cell_width, char_len, file_name, parent_name};
 
@@ -24,6 +24,8 @@ struct Row {
     /// Position among the inputs; children have none.
     number: Option<usize>,
     prefix: String,
+    /// Shows that the conversation was compacted, padded to line up.
+    mark: String,
     item: Rc<Input>,
     /// Index of the row for the input that this row belongs to.
     parent: usize,
@@ -129,9 +131,14 @@ impl Browser<'_> {
             };
             let index = rows.len();
             let glyph = self.glyph(&item);
+            let mut mark = compaction_mark(&item);
+            if !mark.is_empty() {
+                mark.push(' ');
+            }
             rows.push(Row {
                 number: None,
                 prefix: format!("{indent}{branch}{glyph} "),
+                mark,
                 item,
                 parent,
             });
@@ -155,6 +162,11 @@ impl Browser<'_> {
         });
         order_inputs(&mut inputs, self.order);
         let has_tree = inputs.iter().any(|item| !item.children.is_empty());
+        let marks = inputs.iter().map(|item| char_len(&compaction_mark(item)));
+        let mark_width = marks
+            .max()
+            .filter(|&size| size > 0)
+            .map_or(0, |size| size + 1);
         let mut rows = Vec::new();
         for (n, item) in inputs.into_iter().enumerate() {
             let parent = rows.len();
@@ -165,6 +177,7 @@ impl Browser<'_> {
                 } else {
                     String::new()
                 },
+                mark: format!("{:mark_width$}", compaction_mark(&item)),
                 item,
                 parent,
             });
@@ -197,8 +210,9 @@ impl Browser<'_> {
         let layout = table_layout(&items, width);
         let mut time_width = 0;
         if let Some(layout) = &layout {
-            let tree = rows.iter().any(|row| !row.prefix.is_empty());
-            screen.line(3, &table_header(layout, tree), 0);
+            let first = rows.first();
+            let indent = first.map_or(0, |row| char_len(&row.prefix) + char_len(&row.mark));
+            screen.line(3, &table_header(layout, indent), 0);
         } else {
             let times = items.iter().map(|item| char_len(&table_values(item)[8]));
             time_width = times.max().unwrap_or(0);
@@ -227,7 +241,7 @@ impl Browser<'_> {
                 number = format!("{number:size$}", size = count.to_string().len());
             }
             let style = RowStyle {
-                branch: &row.prefix,
+                branch: &format!("{}{}", row.prefix, row.mark),
                 status,
                 time_width,
             };
@@ -243,6 +257,13 @@ impl Browser<'_> {
             if !marker.is_empty() && shown.starts_with(marker) && x + 2 + char_len(marker) < width {
                 let style = if is_child(&row.item) { DIM } else { BOLD };
                 screen.style(y, x + 2, char_len(marker), attr | CYAN | style);
+            }
+            let mark = row.mark.trim_end();
+            let at = char_len(&row.prefix);
+            let shown: String = shown.chars().skip(at).collect();
+            let end = x + 2 + at + char_len(mark);
+            if !mark.is_empty() && shown.starts_with(mark) && end < width {
+                screen.style(y, x + 2 + at, char_len(mark), attr | DIM);
             }
         }
         if self.snapshot.unassigned > 0 {
@@ -279,12 +300,17 @@ impl Browser<'_> {
 
     fn hint(&self, rows: &[Row], notes: &[String], width: usize) -> String {
         let (mut tree, mut timing, mut enter) = ("", "", "");
+        let mut compacted = String::new();
         if let Some(row) = rows.get(self.selected) {
             let elapsed = session_elapsed(&row.item);
             if elapsed.marker == '×' {
                 timing = "× Interrupted";
             } else if elapsed.label.starts_with('≥') {
                 timing = "≥ Last linked activity";
+            }
+            let count = row.item.steps.compactions().count();
+            if count > 0 {
+                compacted = format!("≈ Compacted {}", times(count));
             }
             tree = "Right details";
             if !row.item.children.is_empty() {
@@ -305,6 +331,7 @@ impl Browser<'_> {
         let mut parts: Vec<&str> = notes.iter().map(String::as_str).collect();
         parts.extend([
             tree,
+            &compacted,
             timing,
             enter,
             "Left back",

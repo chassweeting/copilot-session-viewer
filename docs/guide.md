@@ -39,6 +39,7 @@ Views refresh every two seconds.
 | `!` | Outstanding tool warning, or unreadable metadata in the picker. A matching successful retry or recheck clears a tool warning |
 | `?` | No recorded completion, an unreadable child log or an unknown metric |
 | `✓` | Completed tool call |
+| `≈` | The conversation was compacted during this input. `≈2` means twice |
 
 In the session list, `temp:` before a working folder means that it is in the system's temporary folder, such as `/tmp`.
 These sessions are often tests that an agent ran.
@@ -63,6 +64,9 @@ These sessions are often tests that an agent ran.
 An input of more than 10 lines is cut to its first 6. Press `Enter` or `→` on **Your input** to read the rest, and `←` to
 collapse it again.
 
+Copilot CLI also logs text that it adds itself, such as the contents of a loaded skill, as user messages. These are not
+listed as inputs.
+
 ### How it ended
 
 An input's page says whether it got a final answer, was marked complete by the model, was interrupted, or stopped
@@ -84,6 +88,9 @@ None of this proves that an answer is correct.
 This adds up the whole input. **Cached** and **New** split the input tokens into those read from the cache and the rest.
 The percentage beside the model time is its share of the elapsed time. `×2` after a skill means that it was loaded twice.
 A child session shows the same figures under **Session details**.
+
+**Compaction** appears if the conversation was compacted, and says after which requests. Its tokens and credits are
+extra, not part of the figures above or of the totals in the lists.
 
 ### Subagents and child sessions
 
@@ -155,6 +162,29 @@ Each request sends the whole conversation again, so ten short requests in a long
 tokens. Narrow terminals drop some columns; expanding a row still shows those figures. Logs from older Copilot CLI
 versions may not record usage. Models often don't say why they did something, and most reasoning can't be read from the
 log, so the row then shows only what happened.
+
+### Compactions
+
+When a conversation nears the model's limit, Copilot CLI replaces the older messages with a summary. The model then works
+from that summary, so it no longer sees details that the summary left out. Look here if it seems to have forgotten something.
+
+The timeline shows each one as `≈ Compacted`, with the size of the conversation before and after if the log records both.
+Expand it to read the summary. A `≈` below the coloured strip marks the same point, which is when the summary was
+finished. The agent usually keeps working while it is written, so no time is shown. A compaction that failed or was
+cancelled is listed with its reason but does not get a `≈` in the list of inputs or below the strip.
+
+The sizes on the left and the token columns on the right measure different things. For example:
+
+```text
+≈ Compacted 221,670 → 41,388 tokens      Cached 0   New in 217,109   Out 2,720
+```
+
+- **221,670 → 41,388** is the size of the agent's whole context, before and after.
+- **217,109 in and 2,720 out** is what the one request that wrote the summary used. It read nearly the whole conversation,
+  so its input is close to the first size. They differ a little because Copilot CLI estimates the context sizes.
+
+The context afterwards is much larger than the summary, because it also holds the system prompt, the tool definitions and
+the newest messages, which are kept as they were. The next request's input should be close to that second size.
 
 ## Renaming sessions
 

@@ -166,6 +166,9 @@ struct Track {
     active_turn: Option<usize>,
     /// The latest input.
     latest: Option<usize>,
+    /// The input that the last message was for. It can be older than `latest`, as
+    /// a new input can arrive before that work is done.
+    working: Option<usize>,
 }
 
 /// A message to one or more subagents.
@@ -240,6 +243,12 @@ impl Reader {
             "user.message" => self.user_message(event, interaction),
             "assistant.turn_start" => self.turn_start(event, interaction),
             "tool.execution_complete" => self.tool_complete(event),
+            "session.compaction_complete" => {
+                let track = self.track(event);
+                if let Some(owner) = track.active.or(track.working).or(track.latest) {
+                    self.inputs[owner].steps.add_compaction(event);
+                }
+            }
             "assistant.turn_end"
             | "assistant.message"
             | "session.usage_record"
@@ -508,6 +517,9 @@ impl Reader {
         }
         let track = self.track(event);
         let is_active = track.active == Some(owner);
+        if event.kind == "assistant.message" {
+            track.working = Some(owner);
+        }
         let turn = track.active_turn.filter(|_| is_active);
         if event.kind == "assistant.turn_end" && is_active {
             track.active = None;
@@ -726,6 +738,7 @@ impl ChildReader {
                 }
             }
             "skill.invoked" | "skill.invoked_ref" => item.add_skill(event),
+            "session.compaction_complete" => item.steps.add_compaction(event),
             _ => {}
         }
         Ok(())
@@ -804,6 +817,8 @@ fn activity_name(kind: &str) -> &str {
         "assistant.turn_end" => "assistant turn ended",
         "assistant.message" => "assistant message",
         "session.usage_record" => "model usage recorded",
+        "session.compaction_start" => "compaction started",
+        "session.compaction_complete" => "compaction ended",
         "skill.invoked" | "skill.invoked_ref" => "skill invoked",
         other => other,
     }

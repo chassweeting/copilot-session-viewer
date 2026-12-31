@@ -10,9 +10,9 @@ use crate::event::{elapsed, iso_format};
 use crate::pattern::re;
 use crate::screen::{Attr, BLUE, BOLD, CYAN, DIM, Key, REVERSE, Screen, YELLOW};
 use crate::session::{Child, Input, session_elapsed};
-use crate::step::Step;
+use crate::step::{Compaction, Step, Usage};
 use crate::strip::strip;
-use crate::table::{CallLayout, call_layout, call_rows, footer, table_values, tool_status};
+use crate::table::{CallLayout, call_layout, call_rows, footer, table_values, times, tool_status};
 use crate::text::{
     cell_width, column_with, expand_tabs, file_name, number, parent_name, safe_display, seconds,
     shorten, split_lines, wrap_cells, wrap_indented, wrap_limited, wrap_words,
@@ -556,10 +556,45 @@ impl Builder<'_> {
             None => credits,
         };
         self.fact("Credits", &credits);
+        self.compactions();
         self.push("");
         self.tokens();
         self.push("");
         self.fact("Skills", or(&skill_list(&item.skills), "none recorded"));
+    }
+
+    /// What the summaries cost, which is not in the other figures.
+    fn compactions(&mut self) {
+        let used: Vec<&Usage> = self.item.steps.compactions().map(|c| &c.usage).collect();
+        if used.is_empty() {
+            return;
+        }
+        let (mut request, mut after) = (0, Vec::new());
+        let mut places = Vec::new();
+        for step in &self.item.steps.all {
+            request += usize::from(step.is_request);
+            if step.compaction.as_ref().is_some_and(|c| c.succeeded) {
+                match request {
+                    0 => places = vec!["before any request".to_string()],
+                    _ => after.push(request.to_string()),
+                }
+            }
+        }
+        after.dedup();
+        if !after.is_empty() {
+            let plural = if after.len() == 1 { "" } else { "s" };
+            places.push(format!("after request{plural} {}", after.join(", ")));
+        }
+        let total = |count: fn(&Usage) -> Option<u64>| used.iter().map(|u| count(u)).sum();
+        let text = format!(
+            "{}, {} · {} credits more · {} tokens in, {} out",
+            times(used.len()),
+            places.join(" and "),
+            credits(total(|u| u.nano_credits)),
+            number(total(|u| u.input)),
+            number(total(|u| u.output))
+        );
+        self.fact("Compaction", &text);
     }
 
     fn tokens(&mut self) {
@@ -734,6 +769,9 @@ impl Builder<'_> {
             if !item.children.is_empty() {
                 key += " ◆ marks a child.";
             }
+            if item.steps.compactions().next().is_some() {
+                key += " ≈ marks a compaction.";
+            }
             self.page.lines.extend(wrap_words(&key, self.available));
             for row in row..self.next() {
                 self.page
@@ -775,7 +813,9 @@ impl Builder<'_> {
             let start = self.next();
             let marker = self.step_marker(step);
             let open = self.state.open_steps.contains(&step.line);
-            let arrow = match (step.note.is_empty(), open) {
+            let summary = step.compaction.as_ref().map(|c| !c.summary.is_empty());
+            let can_open = summary.unwrap_or(step.note.is_empty());
+            let arrow = match (can_open, open) {
                 (false, _) => ' ',
                 (_, true) => '▾',
                 (_, false) => '▸',
@@ -794,11 +834,18 @@ impl Builder<'_> {
                 self.page.warning_rows.insert(start);
             }
             self.page.muted.insert(start, vec![(4, 3)]);
-            if !step.note.is_empty() {
+            if !can_open {
                 continue;
             }
             self.page.focus_stops.push(start);
             let end = self.next();
+            if step.compaction.is_some() {
+                for row in start..end {
+                    let size = room.min(cell_width(&self.page.lines[row]) - STEP_INDENT);
+                    let style = (STEP_INDENT, size, CYAN);
+                    self.page.styled.insert(row, vec![style]);
+                }
+            }
             for row in end - item.launched(step).count()..end {
                 let size = cell_width(&self.page.lines[row]) - STEP_INDENT;
                 self.page
@@ -808,7 +855,9 @@ impl Builder<'_> {
             self.page
                 .step_at
                 .extend((start..end).map(|row| (row, (start, step.line))));
-            if open {
+            if open && let Some(compaction) = &step.compaction {
+                self.compaction_details(step.line, compaction, start);
+            } else if open {
                 self.step_details(step, start);
                 for &call in &step.calls {
                     self.step_call(&item.tools[call], calls.as_ref(), start);
@@ -825,6 +874,32 @@ impl Builder<'_> {
             .unwrap_or(' ')
     }
 
+    /// Where a compaction is in the log, and the summary that the model went on with.
+    fn compaction_details(&mut self, line: usize, compaction: &Compaction, header: usize) {
+        let start = self.next();
+        let mut about = vec![format!("L{line}")];
+        if !compaction.model.is_empty() {
+            about.push(format!("written by {}", compaction.model));
+        }
+        if !compaction.trigger.is_empty() {
+            about.push(format!("trigger: {}", compaction.trigger));
+        }
+        if compaction.messages.is_some() {
+            about.push(format!("{} messages before", number(compaction.messages)));
+        }
+        about.extend(usage_text(&compaction.usage));
+        self.indented(&about.join(" · "), STEP_INDENT, wrap_words);
+        self.indented(
+            "Summary that replaced the older messages:",
+            STEP_INDENT,
+            wrap_words,
+        );
+        for line in &compaction.summary {
+            self.indented(line, STEP_INDENT + 2, wrap_words);
+        }
+        self.enclose(start..self.next(), header);
+    }
+
     /// Everything recorded about one step, apart from its calls.
     fn step_details(&mut self, step: &Step, header: usize) {
         let start = self.next();
@@ -838,14 +913,7 @@ impl Builder<'_> {
             about.push(format!("{}{effort}", step.model));
         }
         if let Some(usage) = &step.usage {
-            about.push(format!(
-                "{} tokens in: {} cached, {} new",
-                number(usage.input),
-                number(usage.cache_read),
-                number(usage.new_input())
-            ));
-            about.push(format!("{} tokens out", number(usage.output)));
-            about.push(format!("{} credits", credits(usage.nano_credits)));
+            about.extend(usage_text(usage));
             about.push(model_time(usage.millis));
         }
         self.indented(&about.join(" · "), STEP_INDENT, wrap_words);
@@ -899,6 +967,20 @@ impl Builder<'_> {
     }
 }
 
+/// Tokens and credits, in words.
+fn usage_text(usage: &Usage) -> [String; 3] {
+    [
+        format!(
+            "{} tokens in: {} cached, {} new",
+            number(usage.input),
+            number(usage.cache_read),
+            number(usage.new_input())
+        ),
+        format!("{} tokens out", number(usage.output)),
+        format!("{} credits", credits(usage.nano_credits)),
+    ]
+}
+
 /// Values for `STEP_COLUMNS`. Only requests have usage to show or to lack.
 fn step_values(step: &Step, tools: &[Call]) -> [String; 6] {
     let tool_time = if step.calls.is_empty() {
@@ -906,18 +988,25 @@ fn step_values(step: &Step, tools: &[Call]) -> [String; 6] {
     } else {
         seconds(step.tool_time(tools))
     };
-    if !step.is_request {
+    let compaction = step.compaction.as_ref().filter(|c| c.succeeded);
+    if !step.is_request && compaction.is_none() {
         let mut values = [const { String::new() }; 6];
         values[5] = tool_time;
         return values;
     }
-    let usage = step.usage.clone().unwrap_or_default();
+    let usage = compaction.map(|c| &c.usage).or(step.usage.as_ref());
+    let usage = usage.cloned().unwrap_or_default();
     [
         number(usage.cache_read),
         number(usage.new_input()),
         number(usage.output),
         credits(usage.nano_credits),
-        model_time(usage.millis),
+        // A summary is written while the agent keeps working, so its time is not a delay.
+        if compaction.is_some() {
+            String::new()
+        } else {
+            model_time(usage.millis)
+        },
         tool_time,
     ]
 }
