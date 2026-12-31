@@ -417,12 +417,12 @@ fn timeline_shows_what_each_request_did_and_used() {
     assert!(line_with(page, "Cached  ").starts_with("Cached 1,800 90.0% ██"));
     assert_eq!(
         line_with(page, "I will fix"),
-        "▸ 1 “I will fix the parser.” 900 100 20 2.5 1.5s 5.0s"
+        "▸ 1 “I will fix the parser.” 1k 90% 100 20 2.5 1.5s 5.0s"
     );
     assert!(page.contains("2 tools: Ran make check · Edited src/a.rs, src/b.rs"));
     assert_eq!(
         line_with(page, "Final answer:"),
-        "▸ 2 Final answer: “Fixed.” 900 100 20 2.5 1.5s"
+        "▸ 2 Final answer: “Fixed.” 1k 90% 100 20 2.5 1.5s"
     );
 
     let opened = &script.frames[3];
@@ -436,13 +436,41 @@ fn timeline_shows_what_each_request_did_and_used() {
 }
 
 #[test]
+fn token_columns_use_one_unit_and_never_overstate_the_cache() {
+    use crate::text::{cache_share, thousands};
+    for (tokens, whole, tenths) in [
+        (0, "0", "0"),
+        (999, "999", "999"),
+        (1_000, "1k", "1.0k"),
+        (11_538, "12k", "11.5k"),
+        (99_960, "100k", "100.0k"),
+        (4_057_229, "4,057k", "4,057.2k"),
+    ] {
+        assert_eq!(thousands(Some(tokens), 0), whole);
+        assert_eq!(thousands(Some(tokens), 1), tenths);
+    }
+    assert_eq!(thousands(None, 1), "?");
+
+    for (input, cached, share) in [
+        (Some(1_000), Some(1_000), "100%"),
+        (Some(1_000), Some(999), "99%"),
+        (Some(1_000), Some(0), "0%"),
+        (Some(1_000), Some(1_001), "?"),
+        (Some(0), Some(0), "?"),
+        (Some(1_000), None, "?"),
+    ] {
+        assert_eq!(cache_share(input, cached), share);
+    }
+}
+
+#[test]
 fn narrow_timeline_drops_columns_before_the_description() {
     use Key::*;
     let dir = TempDir::new();
     let path = dir.session("log", &timeline_log());
     for (width, titles) in [
-        (70, "# Did Cached New in Model Tools"),
-        (52, "# Did Cached"),
+        (70, "# Did In Cache New in Model"),
+        (52, "# Did In Cache"),
         (34, "# Did"),
     ] {
         let mut script = Script::new((70, width), &[Enter, Char('b'), Char('q')]);
@@ -1861,7 +1889,7 @@ fn a_compaction_expands_to_its_summary_and_is_counted_apart() {
         row.contains("▸ ≈ Compacted 218,000 → 60,000 tokens"),
         "{row}"
     );
-    assert!(row.contains("150,000 50,000 4,000 11.1"), "{row}");
+    assert!(row.contains("200k 75% 50.0k 4.0k 11.1"), "{row}");
     assert!(!page.contains("Parser half done."));
     let open = &script.frames[4];
     assert!(

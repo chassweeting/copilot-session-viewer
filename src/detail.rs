@@ -14,8 +14,9 @@ use crate::step::{Compaction, Step, Usage};
 use crate::strip::strip;
 use crate::table::{CallLayout, call_layout, call_rows, footer, table_values, times, tool_status};
 use crate::text::{
-    cell_width, column_with, expand_tabs, file_name, number, parent_name, safe_display, seconds,
-    shorten, split_lines, wrap_cells, wrap_indented, wrap_limited, wrap_words,
+    cache_share, cell_width, column_with, expand_tabs, file_name, number, parent_name,
+    safe_display, seconds, shorten, split_lines, thousands, wrap_cells, wrap_indented,
+    wrap_limited, wrap_words,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -37,8 +38,9 @@ type Target = (Place, usize);
 
 /// Columns after the description of each step, with the order in which they
 /// are dropped to fit a narrow terminal.
-const STEP_COLUMNS: [(&str, usize); 6] = [
-    ("Cached", 5),
+const STEP_COLUMNS: [(&str, usize); 7] = [
+    ("In", 6),
+    ("Cache", 5),
     ("New in", 3),
     ("Out", 0),
     ("Credits", 1),
@@ -46,13 +48,14 @@ const STEP_COLUMNS: [(&str, usize); 6] = [
     ("Tools", 2),
 ];
 /// The same for the columns after the name of each child session.
-const CHILD_COLUMNS: [(&str, usize); 6] = [
-    ("Model", 3),
-    ("In", 1),
-    ("Out", 0),
-    ("Requests", 4),
-    ("Tools", 2),
-    ("Elapsed", 5),
+const CHILD_COLUMNS: [(&str, usize); 7] = [
+    ("Model", 4),
+    ("In", 2),
+    ("Cache", 0),
+    ("Out", 1),
+    ("Requests", 5),
+    ("Tools", 3),
+    ("Elapsed", 6),
 ];
 /// Columns before the name of a child session, for a marker.
 const CHILD_INDENT: usize = 2;
@@ -459,7 +462,7 @@ impl Builder<'_> {
             (true, false) => "Subagents",
             (false, _) => "Child sessions",
         });
-        let values: Vec<[String; 6]> = self
+        let values: Vec<[String; 7]> = self
             .children
             .iter()
             .map(|item| child_values(item))
@@ -786,7 +789,7 @@ impl Builder<'_> {
             self.push("");
         }
 
-        let values: Vec<[String; 6]> = item
+        let values: Vec<[String; 7]> = item
             .steps
             .all
             .iter()
@@ -982,7 +985,7 @@ fn usage_text(usage: &Usage) -> [String; 3] {
 }
 
 /// Values for `STEP_COLUMNS`. Only requests have usage to show or to lack.
-fn step_values(step: &Step, tools: &[Call]) -> [String; 6] {
+fn step_values(step: &Step, tools: &[Call]) -> [String; 7] {
     let tool_time = if step.calls.is_empty() {
         String::new()
     } else {
@@ -990,16 +993,17 @@ fn step_values(step: &Step, tools: &[Call]) -> [String; 6] {
     };
     let compaction = step.compaction.as_ref().filter(|c| c.succeeded);
     if !step.is_request && compaction.is_none() {
-        let mut values = [const { String::new() }; 6];
-        values[5] = tool_time;
+        let mut values = [const { String::new() }; 7];
+        values[6] = tool_time;
         return values;
     }
     let usage = compaction.map(|c| &c.usage).or(step.usage.as_ref());
     let usage = usage.cloned().unwrap_or_default();
     [
-        number(usage.cache_read),
-        number(usage.new_input()),
-        number(usage.output),
+        thousands(usage.input, 0),
+        cache_share(usage.input, usage.cache_read),
+        thousands(usage.new_input(), 1),
+        thousands(usage.output, 1),
         credits(usage.nano_credits),
         // A summary is written while the agent keeps working, so its time is not a delay.
         if compaction.is_some() {
@@ -1012,13 +1016,24 @@ fn step_values(step: &Step, tools: &[Call]) -> [String; 6] {
 }
 
 /// Values for `CHILD_COLUMNS`, as they are in the list of inputs.
-fn child_values(item: &Input) -> [String; 6] {
-    let [_, model, input, output, requests, tools, _, bound, time] = table_values(item);
+fn child_values(item: &Input) -> [String; 7] {
+    let [
+        _,
+        model,
+        input,
+        cache,
+        output,
+        requests,
+        tools,
+        _,
+        bound,
+        time,
+    ] = table_values(item);
     let time = format!("{bound} {time}").trim().to_string();
-    [model, input, output, requests, tools, time]
+    [model, input, cache, output, requests, tools, time]
 }
 
-fn cells(columns: &[(usize, usize)], values: [&str; 6]) -> String {
+fn cells(columns: &[(usize, usize)], values: [&str; 7]) -> String {
     columns
         .iter()
         .map(|&(i, size)| "  ".to_string() + &column_with(values[i], size, true, "~"))
@@ -1027,8 +1042,8 @@ fn cells(columns: &[(usize, usize)], values: [&str; 6]) -> String {
 
 /// The columns that fit, with their sizes, and the room for what is before them.
 fn fit_columns(
-    titles: &[(&str, usize); 6],
-    values: &[[String; 6]],
+    titles: &[(&str, usize); 7],
+    values: &[[String; 7]],
     indent: usize,
     available: usize,
 ) -> (Vec<(usize, usize)>, usize) {
