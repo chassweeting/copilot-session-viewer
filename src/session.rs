@@ -166,6 +166,9 @@ struct Track {
     active_turn: Option<usize>,
     /// The latest input.
     latest: Option<usize>,
+    /// The input that the last message was for. It can be older than `latest`, as
+    /// a new input can arrive before that work is done.
+    working: Option<usize>,
 }
 
 /// A message to one or more subagents.
@@ -242,7 +245,7 @@ impl Reader {
             "tool.execution_complete" => self.tool_complete(event),
             "session.compaction_complete" => {
                 let track = self.track(event);
-                if let Some(owner) = track.active.or(track.latest) {
+                if let Some(owner) = track.active.or(track.working).or(track.latest) {
                     self.inputs[owner].steps.add_compaction(event);
                 }
             }
@@ -514,6 +517,9 @@ impl Reader {
         }
         let track = self.track(event);
         let is_active = track.active == Some(owner);
+        if event.kind == "assistant.message" {
+            track.working = Some(owner);
+        }
         let turn = track.active_turn.filter(|_| is_active);
         if event.kind == "assistant.turn_end" && is_active {
             track.active = None;

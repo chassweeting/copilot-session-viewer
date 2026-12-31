@@ -570,18 +570,26 @@ impl Builder<'_> {
             return;
         }
         let (mut request, mut after) = (0, Vec::new());
+        let mut places = Vec::new();
         for step in &self.item.steps.all {
             request += usize::from(step.is_request);
             if step.compaction.as_ref().is_some_and(|c| c.succeeded) {
-                after.push(request.to_string());
+                match request {
+                    0 => places = vec!["before any request".to_string()],
+                    _ => after.push(request.to_string()),
+                }
             }
         }
-        let plural = if after.len() == 1 { "" } else { "s" };
+        after.dedup();
+        if !after.is_empty() {
+            let plural = if after.len() == 1 { "" } else { "s" };
+            places.push(format!("after request{plural} {}", after.join(", ")));
+        }
         let total = |count: fn(&Usage) -> Option<u64>| used.iter().map(|u| count(u)).sum();
         let text = format!(
-            "{}, after request{plural} {} · {} credits more · {} tokens in, {} out",
+            "{}, {} · {} credits more · {} tokens in, {} out",
             times(used.len()),
-            after.join(", "),
+            places.join(" and "),
             credits(total(|u| u.nano_credits)),
             number(total(|u| u.input)),
             number(total(|u| u.output))

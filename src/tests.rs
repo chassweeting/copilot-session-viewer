@@ -1810,6 +1810,14 @@ fn a_compaction_expands_to_its_summary_and_is_counted_apart() {
     let keys = [Enter, Tab, Tab, Right, Char('q'), Char('q')];
     let mut script = Script::new((60, 150), &keys);
     script.browse(&path);
+    log.insert(1, compaction(0));
+    log.insert(9, compaction(9));
+    let early = dir.session("early", &log);
+    let mut second = Script::new((60, 150), &[Enter, Char('q'), Char('q')]);
+    second.browse(&early);
+    let place = "3 times, before any request and after request 1 · ";
+    assert!(second.frames[1].contains(place), "{}", second.frames[1]);
+
     let list = &script.frames[0];
     assert!(
         list.contains("≈ Go") && list.contains("≈ Compacted once"),
@@ -1886,4 +1894,36 @@ fn a_compaction_belongs_to_the_agent_whose_conversation_it_was() {
     assert!(!script.frames[0].contains('≈'));
     let list = &script.frames[1];
     assert!(list.contains("≈ check"), "{list}");
+}
+
+#[test]
+fn a_compaction_follows_the_work_when_a_new_input_arrives_meanwhile() {
+    let user = |second, id: &str| {
+        let data = format!(r#""content":"Go","interactionId":"i","messageId":"{id}""#);
+        event("user.message", second, &data)
+    };
+    let turn = |second| event("assistant.turn_start", second, r#""interactionId":"i""#);
+    let reply = |id: &str, second, origin: &str| {
+        let data =
+            format!(r#""content":"Hm.","interactionId":"i","originatingMessageId":"{origin}""#);
+        message(id, second, &data)
+    };
+    let inputs = parse(&[
+        user(0, "first"),
+        turn(1),
+        reply("one", 2, "first"),
+        user(3, "second"),
+        turn(4),
+        compaction(5),
+        reply("two", 6, "first"),
+        turn(7),
+        reply("three", 8, "second"),
+        compaction(9),
+        compaction(10),
+    ]);
+    let counts: Vec<_> = inputs
+        .iter()
+        .map(|input| input.steps.compactions().count())
+        .collect();
+    assert_eq!(counts, [1, 2]);
 }
