@@ -6,6 +6,7 @@ mod detail;
 mod ending;
 mod event;
 mod json;
+mod link;
 mod pattern;
 mod picker;
 mod screen;
@@ -28,24 +29,31 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use browse::browse;
+use link::Starts;
 use picker::{PickerFilter, SessionCache, choose_session};
 use screen::{Key, Screen};
 use session::read_snapshot;
 use tty::Tty;
 
-const USAGE: &str = "usage: copilot-sessions [-h] [session]";
+const USAGE: &str = "usage: copilot-sessions [-h] [-V] [session]";
 const HELP: &str = "
 Explore a Copilot CLI session locally without executing its contents.
 
 positional arguments:
-  session     events.jsonl file or session directory; omit to choose a local session
+  session        events.jsonl file or session directory; omit to choose a local session
 
 options:
-  -h, --help  show this help message and exit";
+  -h, --help     show this help message and exit
+  -V, --version  show the version and exit";
 
 fn run_app(screen: &mut Screen, direct_path: Option<&Path>) -> io::Result<()> {
     if let Some(path) = direct_path {
-        return browse(screen, read_snapshot(path)?, path, None);
+        return browse(
+            screen,
+            read_snapshot(path, &mut Starts::default())?,
+            path,
+            None,
+        );
     }
     let directory = call::home().join(".copilot/session-state");
     let mut cache = SessionCache::default();
@@ -54,7 +62,7 @@ fn run_app(screen: &mut Screen, direct_path: Option<&Path>) -> io::Result<()> {
     while let Some(path) = choose_session(screen, &directory, &mut cache, selected, &mut search)? {
         let session = cache.get(&path);
         selected = session.map(|session| session.id.clone());
-        match read_snapshot(&path) {
+        match read_snapshot(&path, &mut Starts::default()) {
             Ok(snapshot) => {
                 let route = session.map(|session| vec!["Sessions".into(), session.title.clone()]);
                 browse(screen, snapshot, &path, route)?;
@@ -98,6 +106,10 @@ fn main() -> ExitCode {
         match arg.to_str() {
             Some("-h" | "--help") if options => {
                 println!("{USAGE}\n{HELP}");
+                return ExitCode::SUCCESS;
+            }
+            Some("-V" | "--version") if options => {
+                println!("copilot-sessions {}", env!("CARGO_PKG_VERSION"));
                 return ExitCode::SUCCESS;
             }
             Some("--") if options => options = false,

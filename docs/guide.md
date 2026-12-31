@@ -35,12 +35,15 @@ Views refresh every two seconds.
 
 | Icon | Meaning |
 |---|---|
-| `▸` / `▾` | Has linked child sessions, collapsed or expanded |
+| `▸` / `▾` | Has subagents or child sessions, collapsed or expanded |
 | `!` | Outstanding tool warning, or unreadable metadata in the picker. A matching successful retry or recheck clears a tool warning |
 | `?` | No recorded completion, an unreadable child log or an unknown metric |
 | `✓` | Completed tool call |
 
-`Elapsed` is in seconds, measured from the input. For a child session, it runs from start to shutdown.
+In the session list, `temp:` before a working folder means that it is in the system's temporary folder, such as `/tmp`.
+These sessions are often tests that an agent ran.
+
+`Elapsed` is in seconds, measured from the input or the subagent's prompt. For a child session, it runs from start to shutdown.
 
 | Example | Meaning |
 |---|---|
@@ -52,9 +55,8 @@ Views refresh every two seconds.
 - **Requests** counts the usage records linked to an input.
 - **In** counts all input tokens, including those read from the cache.
 - **Tools** counts calls started, not calls that succeeded.
-- **Child metrics** stay on the child's row and are never added to the parent's.
-- **Child sessions** are linked when a session runs `copilot -p …` and the log shows the child's session ID. More commands
-  may follow the prompt if the output has exactly one child session ID. Other ways of starting a session are not guessed.
+- **Child metrics** stay on the row of the subagent or child session and are never added to the parent's.
+- For which children are listed, and why one may be missing, see [How children are found](#how-children-are-found).
 
 ### Your input
 
@@ -83,10 +85,48 @@ This adds up the whole input. **Cached** and **New** split the input tokens into
 The percentage beside the model time is its share of the elapsed time. `×2` after a skill means that it was loaded twice.
 A child session shows the same figures under **Session details**.
 
-### Child sessions
+### Subagents and child sessions
 
-If an input started other sessions, they are listed below its usage with their own figures. Press `Enter` or `→` on one to
-open its page, and `←` to come back. In the timeline, a cyan `↳ started` line marks the request that started each one.
+If an input used subagents or started other sessions, they are listed below its usage with their own figures. Press `Enter`
+or `→` on one to open its page, and `←` to come back. In the timeline, a cyan `↳ started` line marks the request that
+started each one, and `↳ messaged` a later message to the same subagent.
+
+### How children are found
+
+An agent can hand over work in two ways, and they leave different evidence.
+
+| | Subagent | Child session |
+|---|---|---|
+| Started with | The `task` tool | A `copilot -p …` command |
+| Recorded in | The parent's log | A log of its own |
+| Linked by | IDs in the log, or the text of a later message | The child's session ID, or its start time and prompt |
+| In the session list | No, only inside its parent | Yes, under its parent if linked |
+
+**Subagents** are listed under the input that started them, and again under each later input that messaged them.
+
+- Copilot CLI starts some subagents itself. They are listed under your latest input at that point.
+- Some older logs do not record a subagent's prompt. Its work then counts towards an input, marked "Subagent:".
+
+**Child sessions** have no recorded parent, so the link comes from the command that started them:
+
+1. If the command's output shows exactly one child session ID, that session is linked. Copilot CLI prints the ID in its
+   closing `Resume` line.
+2. If the output has no ID, for example because it went to a file, a session is linked only if it started while the command
+   ran, or up to 10 seconds later, and has the same prompt. Variables in the prompt can stand for any text. A session ID
+   written out after `--session-id` is compared instead of the prompt.
+3. If more than one session or command could match, none is linked. A wrong link would be worse than a missing one.
+
+A child session is therefore listed on its own, not under its parent, if:
+
+- its prompt came from a file, as in `-p "$(cat brief.md)"`, and its ID is not in the output. The parent's log does not
+  record what the file said;
+- the same prompt was started several times at once, with no IDs in the output;
+- one command started several sessions. Only one session per command can be linked;
+- its prompt is almost all variables, which leaves too little text to compare, and its ID is not in the output;
+- it was started in some other way, such as by a script that the parent ran.
+
+To make sure that a child is linked, keep its `Resume` line in the command's output. For example, use `tee` or finish with
+`tail` if you also want the output in a file.
 
 ### What the model did
 
@@ -98,8 +138,8 @@ The coloured strip shows the order of the work: your input, then the model's thi
 their results. It stays at the top as you scroll if the terminal has at least 30 rows, and highlights the number of the
 selected request. Wider blocks mean more tokens, not more time, so a long wait takes no extra room. Widths are square
 roots, to keep small steps visible. Thinking and tool result sizes come from the log where it records them; the others are
-estimated from the length of the text. A `◆` in the **Child** row marks a request whose tool calls started a child session,
-one for each child. It is always the same width, because the child's tokens are not part of this session. The tool call
+estimated from the length of the text. A `◆` in the **Child** row marks a request that started or messaged a subagent
+or child session, one for each. It is always the same width, because the child's tokens are not part of this input. The tool call
 block is widened if needed to fit them.
 
 | Column | Meaning |

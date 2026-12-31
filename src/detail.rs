@@ -211,7 +211,7 @@ const NOTES: [&str; 6] = [
     "Tokens read from the cache are part of the input and cost much less.",
     "Tool success is a tool outcome, not proof that a command or test passed.",
     "Tool durations may overlap; do not sum them to calculate elapsed time.",
-    "Totals cover only this log; child sessions are counted separately.",
+    "Subagents and child sessions with their own page are not in these totals.",
 ];
 
 /// Why a call ended as it did, with the log lines that show it.
@@ -415,7 +415,11 @@ impl Builder<'_> {
                 .flat_map(|line| wrap_indented(&safe_display(&expand_tabs(line, 4)), room))
                 .collect()
         };
-        let title = format!("YOUR INPUT · line {}", item.line);
+        let title = match (item.subagent, item.agent.as_str()) {
+            (false, _) => format!("YOUR INPUT · line {}", item.line),
+            (true, "") => format!("PROMPT TO SUBAGENT · line {}", item.line),
+            (true, name) => format!("PROMPT TO {name} · line {}", item.line),
+        };
         let mut lines = wrapped(0);
         if lines.len() <= LONG_INPUT {
             self.wrap(&title);
@@ -443,12 +447,18 @@ impl Builder<'_> {
         self.child_sessions();
     }
 
-    /// The sessions that this input started, each of which has its own page.
+    /// The sessions and subagents that this input started, each of which has its own page.
     fn child_sessions(&mut self) {
         if self.children.is_empty() {
             return;
         }
-        self.heading("Child sessions");
+        let sessions = self.children.iter().any(|item| item.child.is_some());
+        let subagents = self.children.iter().any(|item| item.child.is_none());
+        self.heading(match (subagents, sessions) {
+            (true, true) => "Subagents and child sessions",
+            (true, false) => "Subagents",
+            (false, _) => "Child sessions",
+        });
         let values: Vec<[String; 6]> = self
             .children
             .iter()
@@ -465,7 +475,7 @@ impl Builder<'_> {
         for (item, values) in self.children.iter().zip(&values) {
             let row = self.next();
             let marker = tool_status(std::slice::from_ref(item), "", "").marker;
-            let name = column_with(&item.text, room, false, "~");
+            let name = column_with(&item.title(), room, false, "~");
             let cells = cells(&columns, values.each_ref().map(String::as_str));
             self.push(format!("{marker} {name}{cells}"));
             if marker == '!' {
@@ -630,7 +640,9 @@ impl Builder<'_> {
                 "Last message {}, not marked as a final answer",
                 after(item.end)
             ),
-            Outcome::Unknown if self.next_input.is_some() || item.child.is_some() => {
+            Outcome::Unknown
+                if self.next_input.is_some() || item.nested || item.child.is_some() =>
+            {
                 "? No final answer recorded".into()
             }
             Outcome::Unknown => {
@@ -720,7 +732,7 @@ impl Builder<'_> {
                 "Wider blocks mean more tokens, on a compressed scale. ! marks a tool warning.",
             );
             if !item.children.is_empty() {
-                key += " ◆ marks a child session.";
+                key += " ◆ marks a child.";
             }
             self.page.lines.extend(wrap_words(&key, self.available));
             for row in row..self.next() {
@@ -952,10 +964,12 @@ fn fit_columns(
 }
 
 /// What a step did, in a few lines: what the model wrote, its calls, then the
-/// child sessions they started.
+/// children they started.
 fn step_text(step: &Step, item: &Input, width: usize) -> Vec<String> {
     let tools = &item.tools;
-    let who = if step.subagent { "Subagent: " } else { "" };
+    // Every row on a subagent's own page is the subagent's.
+    let mixed = step.subagent && item.agent.is_empty();
+    let who = if mixed { "Subagent: " } else { "" };
     if !step.note.is_empty() {
         return wrap_words(&format!("{who}{}", step.note), width);
     }
@@ -1015,9 +1029,10 @@ fn step_text(step: &Step, item: &Input, width: usize) -> Vec<String> {
         parts.push("No message or tool call recorded".into());
     }
     parts[0].insert_str(0, who);
-    let children = item
-        .launched(step)
-        .map(|launch| shorten(&format!("↳ started {}", launch.name), width));
+    let children = item.launched(step).map(|launch| {
+        let verb = if launch.again { "messaged" } else { "started" };
+        shorten(&format!("↳ {verb} {}", launch.name), width)
+    });
     parts
         .iter()
         .flat_map(|part| wrap_limited(part, width, 2))

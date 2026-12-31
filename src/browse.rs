@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::detail::DetailState;
+use crate::link::Starts;
 use crate::picker::workspace_metadata;
 use crate::screen::{BOLD, CYAN, DIM, Key, REVERSE, Screen, YELLOW};
 use crate::search::{Edit, SearchField};
@@ -22,7 +23,7 @@ pub const REFRESH: Duration = Duration::from_secs(2);
 struct Row {
     /// Position among the inputs; children have none.
     number: Option<usize>,
-    prefix: &'static str,
+    prefix: String,
     item: Rc<Input>,
     /// Index of the row for the input that this row belongs to.
     parent: usize,
@@ -40,6 +41,7 @@ struct Search {
     field: SearchField,
     query: String,
     anchor: Anchor,
+    expanded: HashSet<usize>,
 }
 
 struct Browser<'a> {
@@ -53,51 +55,120 @@ struct Browser<'a> {
     /// Inputs whose children are shown, by log line.
     expanded: HashSet<usize>,
     children: ChildCache,
+    starts: Starts,
+}
+
+/// Whether a child session or subagent, rather than an input, is on a row.
+fn is_child(item: &Input) -> bool {
+    item.nested || item.child.is_some()
+}
+
+fn matches(item: &Input, needle: &str) -> bool {
+    let names = [item.models.as_slice(), &item.skills].concat().join(" ");
+    casefold(&format!("{} {names}", item.title())).contains(needle)
 }
 
 impl Browser<'_> {
+    /// The children of an input or subagent.
     fn linked(&mut self, parent: &Input) -> Vec<Rc<Input>> {
         parent
             .children
             .iter()
-            .map(|launch| child_row(self.path, launch, &mut self.children))
+            .map(|launch| match self.snapshot.nested(launch) {
+                Some(item) => item,
+                None => child_row(self.path, launch, &mut self.children),
+            })
             .collect()
+    }
+
+    /// Everything under an input, at any depth.
+    fn descendants(&mut self, parent: &Input) -> Vec<Rc<Input>> {
+        let mut found = self.linked(parent);
+        let mut next = 0;
+        while let Some(item) = found.get(next).cloned() {
+            found.extend(self.linked(&item));
+            next += 1;
+        }
+        found
+    }
+
+    /// Whether anything under an input matches a search.
+    fn holds_match(&self, parent: &Input, needle: &str) -> bool {
+        let nested = |launch| self.snapshot.nested(launch);
+        let children = parent.children.iter().filter_map(nested);
+        children
+            .into_iter()
+            .any(|item| matches(&item, needle) || self.holds_match(&item, needle))
+    }
+
+    /// Show the subagents that match the search, which can be under other rows.
+    fn reveal_matches(&mut self) {
+        let needle = casefold(&self.query);
+        if needle.is_empty() {
+            return;
+        }
+        let holders = self.snapshot.inputs.iter();
+        let holders = holders.filter(|item| self.holds_match(item, &needle));
+        let lines: Vec<usize> = holders.map(|item| item.line).collect();
+        self.expanded.extend(lines);
+    }
+
+    /// Add rows for the children of the row at `parent`, if it is open.
+    fn child_rows(&mut self, rows: &mut Vec<Row>, parent: usize, indent: &str) {
+        let item = rows[parent].item.clone();
+        if !self.expanded.contains(&item.line) {
+            return;
+        }
+        let children = self.linked(&item);
+        let last = children.len();
+        for (i, item) in children.into_iter().enumerate() {
+            let (branch, below) = if i + 1 == last {
+                ("└─", "   ")
+            } else {
+                ("├─", "│  ")
+            };
+            let index = rows.len();
+            let glyph = self.glyph(&item);
+            rows.push(Row {
+                number: None,
+                prefix: format!("{indent}{branch}{glyph} "),
+                item,
+                parent,
+            });
+            self.child_rows(rows, index, &format!("{indent}{below}"));
+        }
+    }
+
+    fn glyph(&self, item: &Input) -> &'static str {
+        match (item.children.is_empty(), self.expanded.contains(&item.line)) {
+            (true, _) => "",
+            (false, true) => "▾",
+            (false, false) => "▸",
+        }
     }
 
     fn rows(&mut self) -> Vec<Row> {
         let needle = casefold(&self.query);
-        let mut inputs = self.snapshot.inputs.clone();
+        let mut inputs: Vec<Rc<Input>> = self.snapshot.top_level().cloned().collect();
         inputs.retain(|item| {
-            let names = [item.models.as_slice(), &item.skills].concat().join(" ");
-            needle.is_empty() || casefold(&format!("{} {names}", item.text)).contains(&needle)
+            needle.is_empty() || matches(item, &needle) || self.holds_match(item, &needle)
         });
         order_inputs(&mut inputs, self.order);
         let has_tree = inputs.iter().any(|item| !item.children.is_empty());
         let mut rows = Vec::new();
         for (n, item) in inputs.into_iter().enumerate() {
             let parent = rows.len();
-            let open = self.expanded.contains(&item.line);
-            let children = if open { self.linked(&item) } else { Vec::new() };
             rows.push(Row {
                 number: Some(n + 1),
-                prefix: match (item.children.is_empty(), open) {
-                    (true, _) if has_tree => "   ",
-                    (true, _) => "",
-                    (false, true) => "▾  ",
-                    (false, false) => "▸  ",
+                prefix: if has_tree {
+                    format!("{:3}", self.glyph(&item))
+                } else {
+                    String::new()
                 },
                 item,
                 parent,
             });
-            let last = children.len();
-            for (i, item) in children.into_iter().enumerate() {
-                rows.push(Row {
-                    number: None,
-                    prefix: if i + 1 == last { "└─ " } else { "├─ " },
-                    item,
-                    parent,
-                });
-            }
+            self.child_rows(&mut rows, parent, "");
         }
         rows
     }
@@ -105,11 +176,8 @@ impl Browser<'_> {
     /// The input that followed this one in the log.
     fn next_input(&self, row: &Row) -> Option<Rc<Input>> {
         row.number?;
-        let inputs = &self.snapshot.inputs;
-        inputs
-            .iter()
-            .find(|item| item.line > row.item.line)
-            .cloned()
+        let mut inputs = self.snapshot.top_level();
+        inputs.find(|item| item.line > row.item.line).cloned()
     }
 
     fn draw_table(&mut self, screen: &mut Screen, rows: &[Row]) {
@@ -117,7 +185,7 @@ impl Browser<'_> {
         let count = rows.iter().filter(|row| row.number.is_some()).count();
         let mut summary = format!(
             "{count}/{} inputs | sort: {}",
-            self.snapshot.inputs.len(),
+            self.snapshot.top_level().count(),
             self.order.name()
         );
         if !self.query.is_empty() {
@@ -159,7 +227,7 @@ impl Browser<'_> {
                 number = format!("{number:size$}", size = count.to_string().len());
             }
             let style = RowStyle {
-                branch: row.prefix,
+                branch: &row.prefix,
                 status,
                 time_width,
             };
@@ -173,7 +241,7 @@ impl Browser<'_> {
             let marker = row.prefix.trim_end();
             let shown: String = text.chars().skip(x + 2).collect();
             if !marker.is_empty() && shown.starts_with(marker) && x + 2 + char_len(marker) < width {
-                let style = if row.item.child.is_some() { DIM } else { BOLD };
+                let style = if is_child(&row.item) { DIM } else { BOLD };
                 screen.style(y, x + 2, char_len(marker), attr | CYAN | style);
             }
         }
@@ -189,12 +257,12 @@ impl Browser<'_> {
 
     /// Problems in a row and in its children, most severe first.
     fn statuses(&mut self, row: &Row) -> Vec<Status> {
-        let (own, short) = if row.item.child.is_some() {
+        let (own, short) = if is_child(&row.item) {
             ("this child", "child")
         } else {
             ("this input", "input")
         };
-        let children = self.linked(&row.item);
+        let children = self.descendants(&row.item);
         let (theirs, short_theirs) = if children.len() == 1 {
             ("a child", "child")
         } else {
@@ -220,7 +288,11 @@ impl Browser<'_> {
             }
             tree = "Right details";
             if !row.item.children.is_empty() {
-                enter = "Enter input details";
+                enter = if is_child(&row.item) {
+                    "Enter details"
+                } else {
+                    "Enter input details"
+                };
                 if !self.expanded.contains(&row.item.line) {
                     tree = "Right show children";
                     let used: usize = notes.iter().map(|note| cell_width(note) + 3).sum();
@@ -285,10 +357,11 @@ pub fn browse(
         order: Order::Chronological,
         expanded: HashSet::new(),
         children: ChildCache::new(),
+        starts: Starts::default(),
     };
     let mut detail: Option<DetailState> = None;
-    // A child session opened from the details page, by launch line.
-    let mut visited: Option<(usize, DetailState)> = None;
+    // Children opened from the details page, each from the one before, by line.
+    let mut visited: Vec<(usize, DetailState)> = Vec::new();
     let mut anchor: Anchor = None;
     let mut search: Option<Search> = None;
     let mut refresh_warning = String::new();
@@ -302,12 +375,12 @@ pub fn browse(
         let due = screen.now().duration_since(refreshed) >= REFRESH;
         if due && (search.is_none() || key == Key::Tick) {
             refresh_warning.clear();
-            match refresh_snapshot(path, browser.snapshot.signature) {
+            match refresh_snapshot(path, browser.snapshot.signature, &mut browser.starts) {
                 Ok(Some(snapshot)) => {
                     browser.snapshot = snapshot;
                     moved = true;
                 }
-                Ok(None) => {}
+                Ok(None) => browser.snapshot.link_waiting(path, &mut browser.starts),
                 Err(warning) => refresh_warning = warning,
             }
             refreshed = screen.now();
@@ -330,30 +403,28 @@ pub fn browse(
         let mut page = None;
         if let (Some(state), Some(row)) = (&mut detail, rows.get(browser.selected)) {
             let (width, height) = (screen.width, screen.height);
-            let children = browser.linked(&row.item);
-            let child = visited
-                .as_ref()
-                .and_then(|(line, _)| children.iter().find(|child| child.line == *line));
-            if child.is_none() {
-                visited = None;
-            }
             let mut route = browser.route.clone();
             route.push(match row.number {
-                Some(n) => format!("Input {n}: {}", row.item.text),
-                None => row.item.text.clone(),
+                Some(n) => format!("Input {n}: {}", row.item.title()),
+                None => row.item.title(),
             });
-            let (state, built) = match (&mut visited, child) {
-                (Some((_, state)), Some(child)) => {
-                    route.push(child.text.clone());
-                    let built = state.build(child, None, &[], width, height);
-                    (state, built)
-                }
-                _ => {
-                    let next = browser.next_input(row);
-                    let built = state.build(&row.item, next.as_deref(), &children, width, height);
-                    (state, built)
-                }
+            let mut item = row.item.clone();
+            let mut children = browser.linked(&item);
+            let mut depth = 0;
+            while let Some((line, _)) = visited.get(depth)
+                && let Some(child) = children.iter().find(|child| child.line == *line)
+            {
+                item = child.clone();
+                route.push(item.title());
+                children = browser.linked(&item);
+                depth += 1;
+            }
+            visited.truncate(depth);
+            let (state, next) = match visited.last_mut() {
+                Some((_, state)) => (state, None),
+                None => (state, browser.next_input(row)),
             };
+            let built = state.build(&item, next.as_deref(), &children, width, height);
             route.extend(built.inspected.clone());
             draw_breadcrumb(screen, &route, "");
             let hint = state.draw(&built, screen);
@@ -364,7 +435,7 @@ pub fn browse(
             page = Some(built);
         } else {
             detail = None;
-            visited = None;
+            visited.clear();
             browser.draw_table(screen, &rows);
         }
         if !refresh_warning.is_empty() {
@@ -387,6 +458,8 @@ pub fn browse(
             match (typing.field.handle(key), key) {
                 (Edit::Changed, _) => {
                     browser.query = typing.field.query();
+                    browser.expanded.clone_from(&typing.expanded);
+                    browser.reveal_matches();
                     browser.selected = 0;
                     browser.offset = 0;
                     anchor = None;
@@ -395,6 +468,7 @@ pub fn browse(
                 (Edit::Accepted, _) => search = None,
                 (Edit::Cancelled, _) => {
                     browser.query = std::mem::take(&mut typing.query);
+                    browser.expanded = std::mem::take(&mut typing.expanded);
                     anchor = typing.anchor.take();
                     moved = true;
                     search = None;
@@ -406,14 +480,11 @@ pub fn browse(
                     }
                 }
             }
-        } else if let (Some((_, state)), Some(page)) = (&mut visited, &page) {
-            if !state.handle(key, page) {
-                visited = None;
-            }
-        } else if let (Some(state), Some(page)) = (&mut detail, &page) {
+        } else if let (Some(first), Some(page)) = (&mut detail, &page) {
+            let state = visited.last_mut().map_or(first, |(_, state)| state);
             if let Some(line) = state.opens_child(key, page) {
-                visited = Some((line, DetailState::default()));
-            } else if !state.handle(key, page) {
+                visited.push((line, DetailState::default()));
+            } else if !state.handle(key, page) && visited.pop().is_none() {
                 detail = None;
             }
         } else {
@@ -421,10 +492,12 @@ pub fn browse(
             match (key, row) {
                 (Key::Char('q') | Key::Esc, _) | (Key::Left, None) => return Ok(()),
                 (Key::Left, Some(row)) => {
-                    if row.parent != browser.selected {
-                        browser.selected = row.parent;
-                    } else if !browser.expanded.remove(&row.item.line) {
+                    let closed = browser.expanded.remove(&row.item.line);
+                    if !closed && row.parent == browser.selected {
                         return Ok(());
+                    }
+                    if !closed {
+                        browser.selected = row.parent;
                     }
                 }
                 (Key::Right, Some(row))
@@ -439,6 +512,7 @@ pub fn browse(
                         field: SearchField::new(&browser.query),
                         query: browser.query.clone(),
                         anchor: anchor_of(row),
+                        expanded: browser.expanded.clone(),
                     });
                 }
                 (Key::Char('o'), _) => browser.sort(Order::Chronological),

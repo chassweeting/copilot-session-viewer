@@ -2,8 +2,9 @@
 
 **Left Copilot CLI working on its own? See what it actually did, whether the work was checked, and what it cost.**
 
-Browse your local GitHub Copilot CLI sessions in the terminal: inputs, child sessions, tool calls, tokens, elapsed time
-and warnings. It is read-only. It never runs logged commands, changes logs or sends data anywhere. Logs can contain sensitive text.
+Browse your local GitHub Copilot CLI sessions in the terminal: inputs, subagents, child sessions, tool calls, tokens,
+elapsed time and warnings. It is read-only. It never runs logged commands, changes logs or sends data anywhere.
+Logs can contain sensitive text.
 
 **Pick up any past session, including the child sessions it started:**
 
@@ -54,6 +55,8 @@ To skip the list and open a particular session, give its directory or log file:
 copilot-sessions /path/to/session-directory
 copilot-sessions /path/to/events.jsonl
 ```
+
+To check which version you have, run `copilot-sessions --version`.
 
 ## Learn more
 

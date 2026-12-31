@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::browse::browse;
+use crate::link::Starts;
 use crate::picker::{PickerFilter, SessionCache, choose_session, workspace_metadata};
 use crate::screen::{CYAN, Cell, Key, REVERSE, Screen, Terminal};
 use crate::search::SearchField;
@@ -67,7 +68,9 @@ fn usage(second: usize, model: &str, input: u64) -> String {
 
 fn parse(events: &[String]) -> Vec<Rc<Input>> {
     let dir = TempDir::new();
-    read_snapshot(&dir.session("log", events)).unwrap().inputs
+    read_snapshot(&dir.session("log", events), &mut Starts::default())
+        .unwrap()
+        .inputs
 }
 
 fn append(path: &Path, text: &str) {
@@ -110,7 +113,7 @@ impl Script {
     }
 
     fn browse(&mut self, path: &Path) {
-        let snapshot = read_snapshot(path).unwrap();
+        let snapshot = read_snapshot(path, &mut Starts::default()).unwrap();
         browse(&mut Screen::new(self).unwrap(), snapshot, path, None).unwrap();
         assert!(self.keys.is_empty(), "unused keys: {:?}", self.keys);
     }
@@ -600,9 +603,9 @@ fn commands_after_the_prompt_need_exactly_one_child_id() {
     ];
     for (command, output, child) in cases {
         let mut launches = Launches::default();
-        launches.start("a", command, 1);
+        launches.start("a", command, 1, None);
         let output = output + "<shellId: 7 completed with exit code 0>";
-        let found = launches.complete("a", Some(&output));
+        let found = launches.complete("a", Some(&output), None);
         assert_eq!(found.as_deref(), child, "{command}\n{output}");
     }
 }
@@ -704,12 +707,18 @@ fn moving_between_inputs_does_not_reread_a_changed_log() {
 fn a_half_written_line_keeps_the_last_valid_snapshot() {
     let dir = TempDir::new();
     let path = dir.session("log", &[event("user.message", 0, r#""content":"Task""#)]);
-    let current = read_snapshot(&path).unwrap().signature;
+    let current = read_snapshot(&path, &mut Starts::default())
+        .unwrap()
+        .signature;
     append(&path, r#"{"type":"#);
-    let warning = refresh_snapshot(&path, current).err().unwrap();
+    let warning = refresh_snapshot(&path, current, &mut Starts::default())
+        .err()
+        .unwrap();
     assert!(warning.contains("last valid snapshot"));
     append(&path, "\"other\",\"data\":{}}\n");
-    let snapshot = refresh_snapshot(&path, current).unwrap().unwrap();
+    let snapshot = refresh_snapshot(&path, current, &mut Starts::default())
+        .unwrap()
+        .unwrap();
     assert_eq!(snapshot.inputs[0].text, "Task");
 }
 
@@ -717,7 +726,7 @@ fn a_half_written_line_keeps_the_last_valid_snapshot() {
 fn empty_and_invalid_logs_are_errors() {
     let dir = TempDir::new();
     for log in ["", "not json\n", "[1]\n"] {
-        assert!(read_snapshot(&dir.session("log", &[log.into()])).is_err());
+        assert!(read_snapshot(&dir.session("log", &[log.into()]), &mut Starts::default()).is_err());
     }
 }
 
@@ -1601,5 +1610,178 @@ fn strip_keeps_every_child_under_its_own_tool_calls() {
         for (call, child) in calls.chars().zip(children.chars()) {
             assert!(child != '◆' || call == '▄', "{calls}\n{children}");
         }
+    }
+}
+
+/// The same event, sent by a subagent.
+fn by_agent(event: String) -> String {
+    event.replacen('{', r#"{"agentId":"a1","#, 1)
+}
+
+#[test]
+fn subagents_nest_under_the_input_that_messaged_them_and_keep_their_usage() {
+    let record = |id: &str, second, input: u64| {
+        let data = format!(
+            r#""usage":{{"accounting":{{"usageId":"{id}"}},"model":"m","inputTokens":{input},"outputTokens":1}}"#
+        );
+        event("session.usage_record", second, &data)
+    };
+    // Each input has its own ID, which it shares with the subagents that it messages.
+    let shared = |second: usize| format!(r#""interactionId":"i{}""#, second / 20);
+    let user = |second, text: &str| {
+        event(
+            "user.message",
+            second,
+            &format!(r#""content":"{text}",{}"#, shared(second)),
+        )
+    };
+    let turn = |second| event("assistant.turn_start", second, &shared(second));
+    let reply = |id: &str, second| {
+        message(
+            id,
+            second,
+            &format!(r#"{},"content":"Hm.""#, shared(second)),
+        )
+    };
+    let args = r#""name":"checker","prompt":"Check it""#;
+    let follow_up = r#""agent_id":"checker","message":"Check again""#;
+    let inputs = parse(&[
+        user(0, "Build it"),
+        turn(1),
+        call("t", 2, "task", args, r#""success":true"#),
+        by_agent(event(
+            "subagent.started",
+            3,
+            r#""toolCallId":"t","agentDisplayName":"General""#,
+        )),
+        by_agent(user(4, "Check it")),
+        by_agent(turn(5)),
+        // The subagent and its parent answer at the same time, under the same ID.
+        record("parent", 6, 10),
+        by_agent(record("child", 7, 200)),
+        by_agent(reply("child", 8)),
+        reply("parent", 9),
+        user(20, "Now fix it"),
+        turn(21),
+        call("w", 22, "write_agent", follow_up, r#""success":true"#),
+        by_agent(user(23, "Check again")),
+        by_agent(turn(24)),
+        by_agent(record("child2", 25, 3000)),
+        by_agent(reply("child2", 26)),
+        record("parent2", 27, 40000),
+        reply("parent2", 28),
+    ]);
+    let tokens = |input: &Input| {
+        input
+            .steps
+            .usage()
+            .filter_map(|usage| usage.input)
+            .sum::<u64>()
+    };
+    let rows: Vec<_> = inputs
+        .iter()
+        .map(|input| {
+            let children: Vec<_> = input
+                .children
+                .iter()
+                .filter_map(|child| child.input)
+                .collect();
+            (input.title(), tokens(input), input.nested, children)
+        })
+        .collect();
+    let expected = [
+        ("Build it", 10, false, vec![1]),
+        ("checker: Check it", 200, true, vec![]),
+        ("Now fix it", 40000, false, vec![3]),
+        ("checker: Check again", 3000, true, vec![]),
+    ];
+    let expected = expected
+        .map(|(title, tokens, nested, children)| (title.to_string(), tokens, nested, children));
+    assert_eq!(rows, expected);
+}
+
+#[test]
+fn usage_recorded_before_its_turn_is_known_is_claimed_by_the_message() {
+    let usage =
+        r#""usage":{"accounting":{"usageId":"u"},"model":"m","inputTokens":7,"outputTokens":1}"#;
+    let mut log = vec![
+        event("user.message", 0, r#""content":"Go","interactionId":"i""#),
+        event("assistant.turn_start", 1, r#""interactionId":"i""#),
+        event("user.message", 2, r#""content":"Wait","interactionId":"j""#),
+        event("session.usage_record", 3, usage),
+    ];
+    let requests = |log: &[String]| {
+        let dir = TempDir::new();
+        let snapshot = read_snapshot(&dir.session("log", log), &mut Starts::default()).unwrap();
+        let counts: Vec<_> = snapshot
+            .inputs
+            .iter()
+            .map(|input| input.requests())
+            .collect();
+        (counts, snapshot.unassigned)
+    };
+    assert_eq!(requests(&log), (vec![0, 0], 1));
+    log.push(message("u", 4, r#""interactionId":"i","content":"Done.""#));
+    assert_eq!(requests(&log), (vec![1, 0], 0));
+}
+
+#[test]
+fn a_redirected_reviewer_is_linked_by_its_time_and_prompt() {
+    const OTHER: &str = "87654321-1111-2222-3333-444444444444";
+    let launch = r#"cd repo\nROOT=\"$(cd \"$X\" && pwd -P)\"\ncopilot -p \"Load the review skill and review PR #$PR against main\" > \"$ROOT/log\" 2>&1\necho done"#;
+    let prompt = "Load the review skill and review PR #9 against main";
+    let linked = |sessions: &[(&str, usize, &str)]| {
+        let dir = TempDir::new();
+        let log = dir.session(
+            "parent",
+            &[
+                event("user.message", 0, r#""content":"Ship it""#),
+                event("assistant.turn_start", 1, ""),
+                call(
+                    "a",
+                    10,
+                    "bash",
+                    &format!(r#""command":"{launch}""#),
+                    r#""result":{"content":"done"}"#,
+                ),
+            ],
+        );
+        for (id, second, prompt) in sessions {
+            dir.session(
+                id,
+                &[
+                    event("session.start", *second, &format!(r#""sessionId":"{id}""#)),
+                    event("user.message", *second, &format!(r#""content":"{prompt}""#)),
+                ],
+            );
+        }
+        let snapshot = read_snapshot(&log, &mut Starts::default()).unwrap();
+        let children = snapshot.inputs[0].children.iter();
+        children
+            .map(|child| child.session.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        linked(&[(CHILD, 13, prompt), (OTHER, 13, "Something else")]),
+        [CHILD]
+    );
+    assert!(linked(&[(CHILD, 13, prompt), (OTHER, 14, prompt)]).is_empty());
+    assert!(linked(&[(CHILD, 9, prompt)]).is_empty());
+    assert!(linked(&[(CHILD, 60, prompt)]).is_empty());
+}
+
+#[test]
+fn temporary_working_folders_are_marked() {
+    let cases = [
+        ("/private/tmp/demo/r", "temp: r"),
+        ("/tmp/r", "temp: r"),
+        ("/private/var/folders/ab/cd/T/tmp.X1", "temp: tmp.X1"),
+        ("/private/tmp", "tmp"),
+        ("/home/me/tmp/r", "r"),
+        ("/tmpfiles/r", "r"),
+        ("", "[unknown project]"),
+    ];
+    for (cwd, label) in cases {
+        assert_eq!(crate::picker::folder_label(cwd), label, "{cwd}");
     }
 }

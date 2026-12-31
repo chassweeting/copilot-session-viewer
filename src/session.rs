@@ -8,6 +8,7 @@ use std::rc::Rc;
 use crate::call::{Call, CallContext, match_rechecks, parse_args, shell_id};
 use crate::event::{Event, Signature, elapsed, for_each_event, invalid, signature, user_text};
 use crate::json::Value;
+use crate::link::{Starts, is_waiting, link_by_prompt};
 use crate::shell::{Launch, Launches};
 use crate::step::{INTERRUPTED, Step, Steps, Usage, is_final};
 use crate::text::{estimated_tokens, safe_text, safe_value, seconds, split_lines};
@@ -28,6 +29,10 @@ pub struct Input {
     pub line: usize,
     /// Whether this is the prompt of a subagent in the same log.
     pub subagent: bool,
+    /// The subagent's name, if it has one.
+    pub agent: String,
+    /// Whether this is listed under the input that prompted it.
+    pub nested: bool,
     pub text: String,
     pub quoted_text: String,
     pub start: Option<Stamp>,
@@ -62,7 +67,16 @@ impl Input {
         self.subagent || !from_subagent
     }
 
-    /// The child sessions that a step's calls started.
+    /// The text to list this under.
+    pub fn title(&self) -> String {
+        if self.agent.is_empty() {
+            self.text.clone()
+        } else {
+            format!("{}: {}", self.agent, self.text)
+        }
+    }
+
+    /// The child sessions and subagents that a step's calls started.
     pub fn launched<'a>(&'a self, step: &'a Step) -> impl Iterator<Item = &'a Launch> {
         let calls = || step.calls.iter().map(|&i| &self.tools[i]);
         self.children
@@ -141,26 +155,68 @@ struct PendingCall {
     timing_owner: Option<usize>,
 }
 
+/// The turns of the main agent, or of one subagent. They run at the same time and
+/// can share interaction IDs, so each has its own.
+#[derive(Default)]
+struct Track {
+    interactions: HashMap<String, usize>,
+    ambiguous: HashSet<String>,
+    active: Option<usize>,
+    linked_turn: Option<usize>,
+    active_turn: Option<usize>,
+    /// The latest input.
+    latest: Option<usize>,
+}
+
+/// A message to one or more subagents.
+struct Prompting {
+    sender: String,
+    owner: usize,
+    line: usize,
+    /// The subagent's ID, unless the call used a name or a group.
+    to: String,
+    text: String,
+}
+
+#[derive(Default)]
+struct Subagent {
+    name: String,
+    /// The `task` call that started it.
+    call: String,
+}
+
 /// Attributes records by interaction and active turn. Owners are indexes into
 /// `inputs`; log content is never interpreted as an instruction.
 #[derive(Default)]
 struct Reader {
     inputs: Vec<Input>,
-    interactions: HashMap<String, usize>,
-    ambiguous: HashSet<String>,
+    /// By subagent ID, with an empty one for the main agent.
+    tracks: HashMap<String, Track>,
+    subagents: HashMap<String, Subagent>,
+    /// The owner, line and subagent name of each `task` call.
+    tasks: HashMap<String, (usize, usize, String)>,
+    sent: Vec<Prompting>,
+    /// Usage records that no turn claims, by API call, until a message does.
+    unclaimed: HashMap<String, Event>,
+    prompted: Vec<(usize, Launch)>,
     calls: HashMap<String, PendingCall>,
     messages: HashMap<String, Option<usize>>,
     requests: HashMap<String, usize>,
     launches: Launches,
     launch_owners: Vec<usize>,
-    active: Option<usize>,
-    linked_turn: Option<usize>,
-    active_turn: Option<usize>,
     context: CallContext,
     unassigned: usize,
 }
 
 impl Reader {
+    /// The turns that an event belongs to. Older logs do not record the prompt
+    /// of a subagent, so its work counts towards the input that started it.
+    fn track(&mut self, event: &Event) -> &mut Track {
+        let known = self.tracks.contains_key(&event.agent);
+        let agent = if known { event.agent.as_str() } else { "" };
+        self.tracks.entry(agent.into()).or_default()
+    }
+
     fn observe_time(&mut self, owner: Option<usize>, event: &Event) {
         if let Some(owner) = owner {
             self.inputs[owner].observe_time(event.when, &event.kind);
@@ -173,6 +229,13 @@ impl Reader {
         match event.kind.as_str() {
             "session.start" if data["context"].is_object() => {
                 self.context.cwd = safe_value(&data["context"]["cwd"]);
+            }
+            "subagent.started" if !event.agent.is_empty() => {
+                let subagent = Subagent {
+                    name: safe_value(&data["agentDisplayName"]),
+                    call: safe_value(&data["toolCallId"]),
+                };
+                self.subagents.insert(event.agent.clone(), subagent);
             }
             "user.message" => self.user_message(event, interaction),
             "assistant.turn_start" => self.turn_start(event, interaction),
@@ -197,7 +260,7 @@ impl Reader {
         let mut input = Input {
             line: event.line,
             subagent: event.subagent,
-            text,
+            text: text.clone(),
             quoted_text: event.data["content"].as_str().unwrap_or("").into(),
             start: event.when,
             prompt_tokens: estimated_tokens(event.data["content"].as_str().unwrap_or("")),
@@ -206,40 +269,86 @@ impl Reader {
         if event.when.is_none() {
             input.warn("User timestamp unavailable or lacks a timezone.");
         }
-        self.active = None;
-        self.linked_turn = None;
+        let again = self.tracks.contains_key(&event.agent);
+        self.prompt(event, &text, again, current, &mut input);
+        let track = self.tracks.entry(event.agent.clone()).or_default();
+        track.active = None;
+        track.linked_turn = None;
+        track.latest = Some(current);
+        if let Some(id) = interaction
+            && track.interactions.insert(id.into(), current).is_some()
+        {
+            track.ambiguous.insert(id.into());
+        }
         if let Some(id) = event.data["messageId"].as_str().filter(|id| !id.is_empty()) {
             self.messages
                 .entry(id.into())
                 .and_modify(|owner| *owner = None)
                 .or_insert(Some(current));
         }
-        if let Some(id) = interaction
-            && let Some(previous) = self.interactions.insert(id.into(), current)
-        {
-            let shared = "Interaction ID is shared by multiple inputs.";
-            self.ambiguous.insert(id.into());
-            self.inputs[previous].warn(shared);
-            input.warn(shared);
-        }
         self.inputs.push(input);
     }
 
-    fn turn_start(&mut self, event: &Event, interaction: Option<&str>) {
-        self.active_turn = Some(event.line);
-        self.active = match interaction {
-            Some(id) if self.ambiguous.contains(id) => None,
-            Some(id) => self.interactions.get(id).copied(),
-            None => self.inputs.len().checked_sub(1),
+    /// Link the prompt of a subagent to the call that sent it.
+    fn prompt(&mut self, event: &Event, text: &str, again: bool, index: usize, input: &mut Input) {
+        if event.agent.is_empty() {
+            return;
+        }
+        let started = self.subagents.get(&event.agent);
+        let task = started.and_then(|started| self.tasks.get(&started.call));
+        if let Some(started) = started {
+            input.agent = match task {
+                Some((.., name)) if !name.is_empty() => name.clone(),
+                _ => started.name.clone(),
+            };
+        }
+        let sent = || {
+            let others = || self.sent.iter().rev().filter(|m| m.sender != event.agent);
+            others()
+                .find(|message| message.text == text)
+                .or_else(|| others().find(|message| message.to == event.agent))
+                .map(|message| (message.owner, message.line))
         };
-        if let Some(active) = self.active {
-            let active = &mut self.inputs[active];
+        // Copilot CLI starts some subagents itself, with no call.
+        let source = match task {
+            _ if again => sent(),
+            Some(&(owner, line, _)) => Some((owner, line)),
+            None => {
+                let main = self.tracks.get("").and_then(|track| track.latest);
+                main.map(|owner| (owner, event.line))
+            }
+        };
+        if let Some((owner, line)) = source {
+            input.nested = true;
+            let launch = Launch {
+                line,
+                name: input.agent.clone(),
+                input: Some(index),
+                again,
+                ..Launch::default()
+            };
+            self.prompted.push((owner, launch));
+        }
+    }
+
+    fn turn_start(&mut self, event: &Event, interaction: Option<&str>) {
+        let track = self.track(event);
+        track.active_turn = Some(event.line);
+        track.active = match interaction {
+            Some(id) if track.ambiguous.contains(id) => None,
+            Some(id) => track.interactions.get(id).copied(),
+            None => track.latest,
+        };
+        let active = track.active;
+        track.linked_turn = interaction.and(active);
+        if let Some(active) = active {
             if interaction.is_none() {
-                active.warn("Some events are attributed by sequence, not interaction ID.");
+                self.inputs[active]
+                    .warn("Some events are attributed by sequence, not interaction ID.");
+            } else {
+                self.observe_time(Some(active), event);
             }
         }
-        self.linked_turn = interaction.and(self.active);
-        self.observe_time(self.linked_turn, event);
     }
 
     fn tool_complete(&mut self, event: &Event) {
@@ -247,7 +356,7 @@ impl Reader {
         let call_id = data["toolCallId"].as_str();
         if let Some(id) = call_id {
             self.launches
-                .complete(id, data["result"]["content"].as_str());
+                .complete(id, data["result"]["content"].as_str(), event.when);
         }
         let Some(call) = call_id.and_then(|id| self.calls.remove(id)) else {
             self.unassigned += 1;
@@ -264,14 +373,17 @@ impl Reader {
 
     fn activity(&mut self, event: &Event, interaction: Option<&str>) {
         let data = &event.data;
+        let track = self.track(event);
+        let shared = interaction.is_some_and(|id| track.ambiguous.contains(id));
         let mut owner = match interaction {
-            Some(id) if self.ambiguous.contains(id) => None,
-            Some(id) => self.interactions.get(id).copied(),
-            None => self.active,
+            Some(_) if shared && event.kind == "assistant.turn_end" => track.active,
+            Some(_) if shared => None,
+            Some(id) => track.interactions.get(id).copied(),
+            None => track.active,
         };
         let mut timing_owner = match interaction {
             Some(_) => owner,
-            None => self.linked_turn,
+            None => track.linked_turn,
         };
         if let Some(origin) = data["originatingMessageId"].as_str() {
             owner = self.messages.get(origin).copied().flatten();
@@ -280,6 +392,18 @@ impl Reader {
         if event.kind == "assistant.message"
             && let Some(owner) = timing_owner
         {
+            let track = self.track(event);
+            if track.active.is_none() {
+                track.active = Some(owner);
+                track.linked_turn = Some(owner);
+            }
+            if let Some(id) = data["apiCallId"].as_str()
+                && let Some(usage) = self.unclaimed.remove(id)
+            {
+                self.unassigned -= 1;
+                self.observe_time(Some(owner), &usage);
+                self.add_usage(&usage, owner);
+            }
             for request in data["toolRequests"].as_array().into_iter().flatten() {
                 if let Some(id) = request["toolCallId"].as_str() {
                     self.requests.insert(id.into(), owner);
@@ -300,20 +424,58 @@ impl Reader {
             self.follow_launch(id, event, owner);
         }
         self.observe_time(timing_owner, event);
-        match owner {
-            Some(owner) => self.owned_activity(event, interaction, owner, timing_owner),
-            None => self.unassigned += 1,
+        if let Some(owner) = owner {
+            self.owned_activity(event, interaction, owner, timing_owner);
+            return;
         }
+        self.unassigned += 1;
+        if event.kind == "session.usage_record"
+            && let Some(id) = data["usage"]["accounting"]["usageId"].as_str()
+        {
+            self.unclaimed.insert(id.into(), event.clone());
+        }
+    }
+
+    fn add_usage(&mut self, event: &Event, owner: usize) -> bool {
+        let usable = event.data["usage"].is_object();
+        if usable {
+            self.inputs[owner].add_usage(event);
+        } else {
+            self.inputs[owner].warn("A usage record has no usable usage data.");
+        }
+        usable
     }
 
     fn follow_launch(&mut self, call_id: &str, event: &Event, owner: Option<usize>) {
         let args = &event.data["arguments"];
         match event.data["toolName"].as_str() {
+            Some("task") => {
+                if let Some(owner) = owner {
+                    let name = safe_value(&parse_args(args)["name"]);
+                    self.tasks
+                        .insert(safe_text(call_id), (owner, event.line, name));
+                }
+            }
+            Some("write_agent") => {
+                if let Some(owner) = owner {
+                    let args = parse_args(args);
+                    self.sent.push(Prompting {
+                        sender: event.agent.clone(),
+                        owner,
+                        line: event.line,
+                        to: args["agent_id"].as_str().unwrap_or("").into(),
+                        text: safe_value(&args["message"]),
+                    });
+                }
+            }
             Some("bash") => {
                 let args = parse_args(args);
                 if let Some(owner) = owner
                     && let Some(command) = args["command"].as_str()
-                    && self.launches.start(call_id, command, event.line).is_some()
+                    && self
+                        .launches
+                        .start(call_id, command, event.line, event.when)
+                        .is_some()
                 {
                     self.launch_owners.push(owner);
                 }
@@ -336,15 +498,23 @@ impl Reader {
     ) {
         let Event { data, when, .. } = event;
         let when = *when;
-        let is_active = self.active == Some(owner);
+        if event.kind == "session.usage_record" {
+            if self.add_usage(event, owner) && interaction.is_none() {
+                self.inputs[owner].warn(
+                    "Usage records without interaction IDs are attributed to the active turn.",
+                );
+            }
+            return;
+        }
+        let track = self.track(event);
+        let is_active = track.active == Some(owner);
+        let turn = track.active_turn.filter(|_| is_active);
+        if event.kind == "assistant.turn_end" && is_active {
+            track.active = None;
+            track.linked_turn = None;
+        }
         let item = &mut self.inputs[owner];
         match event.kind.as_str() {
-            "assistant.turn_end" => {
-                if is_active {
-                    self.active = None;
-                    self.linked_turn = None;
-                }
-            }
             "assistant.message" => {
                 item.add_model(&data["model"]);
                 item.steps.add_message(event);
@@ -361,20 +531,7 @@ impl Reader {
                     item.warn("Final answer timestamp precedes the input.");
                 }
             }
-            "session.usage_record" => {
-                if !data["usage"].is_object() {
-                    item.warn("A usage record has no usable usage data.");
-                    return;
-                }
-                item.add_usage(event);
-                if interaction.is_none() {
-                    item.warn(
-                        "Usage records without interaction IDs are attributed to the active turn.",
-                    );
-                }
-            }
             "tool.execution_start" => {
-                let turn = self.active_turn.filter(|_| is_active);
                 let tool = item.start_call(event, &self.context, turn);
                 match data["toolCallId"].as_str() {
                     Some(id) if !id.is_empty() && !self.calls.contains_key(id) => {
@@ -404,7 +561,7 @@ impl Reader {
         }
     }
 
-    fn finish(mut self) -> (Vec<Input>, usize) {
+    fn finish(mut self) -> (Vec<Input>, Vec<(usize, Launch)>, usize) {
         for call in self.calls.values() {
             let item = &mut self.inputs[call.owner];
             let line = item.tools[call.tool].line;
@@ -412,10 +569,10 @@ impl Reader {
                 "Tool start at line {line} has no matching completion."
             ));
         }
-        for (launch, owner) in self.launches.all.into_iter().zip(self.launch_owners) {
-            if launch.verified {
-                self.inputs[owner].children.push(launch);
-            }
+        for (owner, launch) in self.prompted {
+            let children = &mut self.inputs[owner].children;
+            children.push(launch);
+            children.sort_by_key(|launch| launch.line);
         }
         for item in &mut self.inputs {
             match_rechecks(&mut item.tools);
@@ -428,7 +585,8 @@ impl Reader {
                 item.warn("Token totals are incomplete in at least one usage record.");
             }
         }
-        (self.inputs, self.unassigned)
+        let launches = self.launch_owners.into_iter().zip(self.launches.all);
+        (self.inputs, launches.collect(), self.unassigned)
     }
 }
 
@@ -437,30 +595,72 @@ pub struct Snapshot {
     /// Relevant records that could not be attributed to an input.
     pub unassigned: usize,
     pub signature: Signature,
+    /// Launches with no child yet, by the index of their input.
+    unlinked: Vec<(usize, Launch)>,
 }
 
-pub fn read_snapshot(path: &Path) -> io::Result<Snapshot> {
+impl Snapshot {
+    /// The input behind a child of another input, if they share this log.
+    pub fn nested(&self, launch: &Launch) -> Option<Rc<Input>> {
+        launch.input.map(|index| self.inputs[index].clone())
+    }
+
+    /// The inputs that are not listed under another one.
+    pub fn top_level(&self) -> impl Iterator<Item = &Rc<Input>> {
+        self.inputs.iter().filter(|item| !item.nested)
+    }
+
+    /// Look again for a child that a running launch has only just started.
+    pub fn link_waiting(&mut self, path: &Path, starts: &mut Starts) {
+        if self.unlinked.iter().any(|(_, launch)| is_waiting(launch)) {
+            self.link(path, starts);
+        }
+    }
+
+    fn link(&mut self, path: &Path, starts: &mut Starts) {
+        let (owners, mut launches): (Vec<_>, Vec<_>) = self.unlinked.drain(..).unzip();
+        link_by_prompt(path, &mut launches, starts);
+        for (owner, launch) in owners.into_iter().zip(launches) {
+            if launch.is_linked() {
+                let children = &mut Rc::make_mut(&mut self.inputs[owner]).children;
+                children.push(launch);
+                children.sort_by_key(|launch| launch.line);
+            } else {
+                self.unlinked.push((owner, launch));
+            }
+        }
+    }
+}
+
+pub fn read_snapshot(path: &Path, starts: &mut Starts) -> io::Result<Snapshot> {
     let signature = signature(path)?;
     let mut reader = Reader::default();
     for_each_event(path, |event| {
         reader.read(&event);
         Ok(())
     })?;
-    let (inputs, unassigned) = reader.finish();
-    Ok(Snapshot {
+    let (inputs, unlinked, unassigned) = reader.finish();
+    let mut snapshot = Snapshot {
         inputs: inputs.into_iter().map(Rc::new).collect(),
         unassigned,
         signature,
-    })
+        unlinked,
+    };
+    snapshot.link(path, starts);
+    Ok(snapshot)
 }
 
 /// Read the log again if it changed since `current`.
-pub fn refresh_snapshot(path: &Path, current: Signature) -> Result<Option<Snapshot>, String> {
+pub fn refresh_snapshot(
+    path: &Path,
+    current: Signature,
+    starts: &mut Starts,
+) -> Result<Option<Snapshot>, String> {
     let refreshed = signature(path).and_then(|now| {
         if now == current {
             Ok(None)
         } else {
-            read_snapshot(path).map(Some)
+            read_snapshot(path, starts).map(Some)
         }
     });
     refreshed.map_err(|err| format!("Live refresh pending; showing last valid snapshot: {err}"))
