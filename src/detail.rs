@@ -8,7 +8,7 @@ use crate::call::Call;
 use crate::ending::{Outcome, answer, checked, edited_files, last_request, outcome};
 use crate::event::{elapsed, iso_format};
 use crate::pattern::re;
-use crate::screen::{Attr, BLUE, BOLD, CYAN, DIM, Key, MAGENTA, REVERSE, Screen, YELLOW};
+use crate::screen::{Attr, BLUE, BOLD, CYAN, DIM, Key, REVERSE, Screen, YELLOW};
 use crate::session::{Child, Input, session_elapsed};
 use crate::step::{Compaction, Step, Usage};
 use crate::strip::strip;
@@ -834,7 +834,7 @@ impl Builder<'_> {
             if step.compaction.is_some() {
                 for row in start..end {
                     let size = room.min(cell_width(&self.page.lines[row]) - STEP_INDENT);
-                    let style = (STEP_INDENT, size, MAGENTA | BOLD);
+                    let style = (STEP_INDENT, size, CYAN);
                     self.page.styled.insert(row, vec![style]);
                 }
             }

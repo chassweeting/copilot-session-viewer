@@ -195,7 +195,7 @@ fn numbers(
         if Some(i) == current {
             spans.push((LABEL + at, length, REVERSE));
         } else if groups[i].compacted {
-            spans.push((LABEL + at, length, MAGENTA | BOLD));
+            spans.push((LABEL + at, length, CYAN));
         }
         for (cell, c) in row[at..].iter_mut().zip(label.chars()) {
             *cell = c;
