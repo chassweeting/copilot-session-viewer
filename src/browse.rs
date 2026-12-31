@@ -214,7 +214,7 @@ impl Browser<'_> {
             let indent = first.map_or(0, |row| char_len(&row.prefix) + char_len(&row.mark));
             screen.line(3, &table_header(layout, indent), 0);
         } else {
-            let times = items.iter().map(|item| char_len(&table_values(item)[8]));
+            let times = items.iter().map(|item| char_len(&table_values(item)[9]));
             time_width = times.max().unwrap_or(0);
             screen.line(3, "Input and elapsed time (widen terminal for metrics)", 0);
         }

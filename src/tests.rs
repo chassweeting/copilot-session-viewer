@@ -417,12 +417,12 @@ fn timeline_shows_what_each_request_did_and_used() {
     assert!(line_with(page, "Cached  ").starts_with("Cached 1,800 90.0% ██"));
     assert_eq!(
         line_with(page, "I will fix"),
-        "▸ 1 “I will fix the parser.” 900 100 20 2.5 1.5s 5.0s"
+        "▸ 1 “I will fix the parser.” 1k 90% 100 20 2.5 1.5s 5.0s"
     );
     assert!(page.contains("2 tools: Ran make check · Edited src/a.rs, src/b.rs"));
     assert_eq!(
         line_with(page, "Final answer:"),
-        "▸ 2 Final answer: “Fixed.” 900 100 20 2.5 1.5s"
+        "▸ 2 Final answer: “Fixed.” 1k 90% 100 20 2.5 1.5s"
     );
 
     let opened = &script.frames[3];
@@ -436,13 +436,41 @@ fn timeline_shows_what_each_request_did_and_used() {
 }
 
 #[test]
+fn token_columns_use_one_unit_and_never_overstate_the_cache() {
+    use crate::text::{cache_share, thousands};
+    for (tokens, whole, tenths) in [
+        (0, "0", "0"),
+        (999, "999", "999"),
+        (1_000, "1k", "1.0k"),
+        (11_538, "12k", "11.5k"),
+        (99_960, "100k", "100.0k"),
+        (4_057_229, "4,057k", "4,057.2k"),
+    ] {
+        assert_eq!(thousands(Some(tokens), 0), whole);
+        assert_eq!(thousands(Some(tokens), 1), tenths);
+    }
+    assert_eq!(thousands(None, 1), "?");
+
+    for (input, cached, share) in [
+        (Some(1_000), Some(1_000), "100%"),
+        (Some(1_000), Some(999), "99%"),
+        (Some(1_000), Some(0), "0%"),
+        (Some(1_000), Some(1_001), "?"),
+        (Some(0), Some(0), "?"),
+        (Some(1_000), None, "?"),
+    ] {
+        assert_eq!(cache_share(input, cached), share);
+    }
+}
+
+#[test]
 fn narrow_timeline_drops_columns_before_the_description() {
     use Key::*;
     let dir = TempDir::new();
     let path = dir.session("log", &timeline_log());
     for (width, titles) in [
-        (70, "# Did Cached New in Model Tools"),
-        (52, "# Did Cached"),
+        (70, "# Did In Cache New in Model"),
+        (52, "# Did In Cache"),
         (34, "# Did"),
     ] {
         let mut script = Script::new((70, width), &[Enter, Char('b'), Char('q')]);
@@ -1291,6 +1319,47 @@ fn arrows_move_between_items_and_scroll_through_long_text() {
 }
 
 #[test]
+fn the_strip_and_column_titles_stay_while_the_timeline_scrolls() {
+    let mut log = vec![
+        event("user.message", 0, r#""content":"Go""#),
+        event("assistant.turn_start", 0, ""),
+    ];
+    for n in 1..=40 {
+        let id = format!("r{n}");
+        log.push(request(&id, n));
+        log.push(message(&id, n, &format!(r#""content":"Reply {n:02}.""#)));
+    }
+    let dir = TempDir::new();
+    let path = dir.session("log", &log);
+    let mut keys = vec![Key::Enter];
+    keys.extend([Key::Down; 44]);
+    keys.extend([Key::Up; 39]);
+    keys.extend(typed("bq"));
+    // Only a tall screen has room for the strip.
+    for (height, above) in [(40, "Message"), (20, "")] {
+        let mut script = Script::new((height, 120), &keys);
+        script.browse(&path);
+        let frames = &script.frames[6..85];
+        for frame in frames {
+            let lines: Vec<&str> = frame.lines().collect();
+            let count = |text: &str| lines.iter().filter(|line| line.contains(text)).count();
+            assert_eq!(count("Cache  New in"), 1, "{frame}");
+            assert_eq!(count("›"), 2, "breadcrumb and cursor in:\n{frame}");
+            let titles = lines.iter().position(|line| line.contains("Cache  New in"));
+            let cursor = lines.iter().rposition(|line| line.starts_with('›'));
+            assert!(titles < cursor, "{frame}");
+            if !above.is_empty() {
+                assert_eq!(count(above), 1, "{frame}");
+            }
+        }
+        let at_end = |frame: &&String| frame.contains("Reply 40.") && !frame.contains("Reply 01.");
+        let last = frames.iter().find(at_end).unwrap();
+        let at = last.lines().position(|line| line.contains("Cache  New in"));
+        assert_eq!(at, Some(if above.is_empty() { 2 } else { 8 }), "{last}");
+    }
+}
+
+#[test]
 fn a_long_input_is_cut_until_expanded() {
     use Key::*;
     let frames = |height, count: usize, keys: &[Key]| {
@@ -1861,7 +1930,7 @@ fn a_compaction_expands_to_its_summary_and_is_counted_apart() {
         row.contains("▸ ≈ Compacted 218,000 → 60,000 tokens"),
         "{row}"
     );
-    assert!(row.contains("150,000 50,000 4,000 11.1"), "{row}");
+    assert!(row.contains("200k 75% 50.0k 4.0k 11.1"), "{row}");
     assert!(!page.contains("Parser half done."));
     let open = &script.frames[4];
     assert!(

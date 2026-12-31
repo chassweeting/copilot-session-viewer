@@ -14,8 +14,9 @@ use crate::step::{Compaction, Step, Usage};
 use crate::strip::strip;
 use crate::table::{CallLayout, call_layout, call_rows, footer, table_values, times, tool_status};
 use crate::text::{
-    cell_width, column_with, expand_tabs, file_name, number, parent_name, safe_display, seconds,
-    shorten, split_lines, wrap_cells, wrap_indented, wrap_limited, wrap_words,
+    cache_share, cell_width, column_with, expand_tabs, file_name, number, parent_name,
+    safe_display, seconds, shorten, split_lines, thousands, wrap_cells, wrap_indented,
+    wrap_limited, wrap_words,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -37,8 +38,9 @@ type Target = (Place, usize);
 
 /// Columns after the description of each step, with the order in which they
 /// are dropped to fit a narrow terminal.
-const STEP_COLUMNS: [(&str, usize); 6] = [
-    ("Cached", 5),
+const STEP_COLUMNS: [(&str, usize); 7] = [
+    ("In", 6),
+    ("Cache", 5),
     ("New in", 3),
     ("Out", 0),
     ("Credits", 1),
@@ -46,13 +48,14 @@ const STEP_COLUMNS: [(&str, usize); 6] = [
     ("Tools", 2),
 ];
 /// The same for the columns after the name of each child session.
-const CHILD_COLUMNS: [(&str, usize); 6] = [
-    ("Model", 3),
-    ("In", 1),
-    ("Out", 0),
-    ("Requests", 4),
-    ("Tools", 2),
-    ("Elapsed", 5),
+const CHILD_COLUMNS: [(&str, usize); 7] = [
+    ("Model", 4),
+    ("In", 2),
+    ("Cache", 0),
+    ("Out", 1),
+    ("Requests", 5),
+    ("Tools", 3),
+    ("Elapsed", 6),
 ];
 /// Columns before the name of a child session, for a marker.
 const CHILD_INDENT: usize = 2;
@@ -92,9 +95,14 @@ pub struct Page {
     muted: HashMap<usize, Vec<(usize, usize)>>,
     /// Column, length and style of other coloured text.
     styled: HashMap<usize, Vec<(usize, usize, Attr)>>,
-    /// Rows of the strip, which stay in view while the timeline scrolls.
+    /// Rows of the strip.
     strip: Range<usize>,
-    pinned: bool,
+    /// The row of the timeline's column titles.
+    titles: Option<usize>,
+    /// Rows that stay at the top while the timeline scrolls under them.
+    pin: Range<usize>,
+    /// How many rows they cover at the current position.
+    covered: usize,
     visible: usize,
 }
 
@@ -459,7 +467,7 @@ impl Builder<'_> {
             (true, false) => "Subagents",
             (false, _) => "Child sessions",
         });
-        let values: Vec<[String; 6]> = self
+        let values: Vec<[String; 7]> = self
             .children
             .iter()
             .map(|item| child_values(item))
@@ -783,10 +791,9 @@ impl Builder<'_> {
             self.page
                 .lines
                 .extend(lines.into_iter().map(|(line, _)| line));
-            self.push("");
         }
 
-        let values: Vec<[String; 6]> = item
+        let values: Vec<[String; 7]> = item
             .steps
             .all
             .iter()
@@ -795,6 +802,7 @@ impl Builder<'_> {
         let (columns, room) = fit_columns(&STEP_COLUMNS, &values, STEP_INDENT, self.available);
         let titles = cells(&columns, STEP_COLUMNS.map(|(title, _)| title));
         let row = self.next();
+        self.page.titles = Some(row);
         self.push(format!(
             "     # {}{titles}",
             column_with("  Did", room + 1, false, "~")
@@ -982,7 +990,7 @@ fn usage_text(usage: &Usage) -> [String; 3] {
 }
 
 /// Values for `STEP_COLUMNS`. Only requests have usage to show or to lack.
-fn step_values(step: &Step, tools: &[Call]) -> [String; 6] {
+fn step_values(step: &Step, tools: &[Call]) -> [String; 7] {
     let tool_time = if step.calls.is_empty() {
         String::new()
     } else {
@@ -990,16 +998,17 @@ fn step_values(step: &Step, tools: &[Call]) -> [String; 6] {
     };
     let compaction = step.compaction.as_ref().filter(|c| c.succeeded);
     if !step.is_request && compaction.is_none() {
-        let mut values = [const { String::new() }; 6];
-        values[5] = tool_time;
+        let mut values = [const { String::new() }; 7];
+        values[6] = tool_time;
         return values;
     }
     let usage = compaction.map(|c| &c.usage).or(step.usage.as_ref());
     let usage = usage.cloned().unwrap_or_default();
     [
-        number(usage.cache_read),
-        number(usage.new_input()),
-        number(usage.output),
+        thousands(usage.input, 0),
+        cache_share(usage.input, usage.cache_read),
+        thousands(usage.new_input(), 1),
+        thousands(usage.output, 1),
         credits(usage.nano_credits),
         // A summary is written while the agent keeps working, so its time is not a delay.
         if compaction.is_some() {
@@ -1012,13 +1021,24 @@ fn step_values(step: &Step, tools: &[Call]) -> [String; 6] {
 }
 
 /// Values for `CHILD_COLUMNS`, as they are in the list of inputs.
-fn child_values(item: &Input) -> [String; 6] {
-    let [_, model, input, output, requests, tools, _, bound, time] = table_values(item);
+fn child_values(item: &Input) -> [String; 7] {
+    let [
+        _,
+        model,
+        input,
+        cache,
+        output,
+        requests,
+        tools,
+        _,
+        bound,
+        time,
+    ] = table_values(item);
     let time = format!("{bound} {time}").trim().to_string();
-    [model, input, output, requests, tools, time]
+    [model, input, cache, output, requests, tools, time]
 }
 
-fn cells(columns: &[(usize, usize)], values: [&str; 6]) -> String {
+fn cells(columns: &[(usize, usize)], values: [&str; 7]) -> String {
     columns
         .iter()
         .map(|&(i, size)| "  ".to_string() + &column_with(values[i], size, true, "~"))
@@ -1027,8 +1047,8 @@ fn cells(columns: &[(usize, usize)], values: [&str; 6]) -> String {
 
 /// The columns that fit, with their sizes, and the room for what is before them.
 fn fit_columns(
-    titles: &[(&str, usize); 6],
-    values: &[[String; 6]],
+    titles: &[(&str, usize); 7],
+    values: &[[String; 7]],
     indent: usize,
     available: usize,
 ) -> (Vec<(usize, usize)>, usize) {
@@ -1245,13 +1265,15 @@ impl DetailState {
         let mut page = builder.page;
         page.visible = height.saturating_sub(4).max(1);
         self.cursor = self.cursor.min(page.lines.len() - 1);
+        if let Some(titles) = page.titles.filter(|_| page.visible > 2) {
+            let strip = height >= PIN_HEIGHT && !page.strip.is_empty();
+            page.pin = if strip { page.strip.start } else { titles }..titles + 1;
+        }
         self.scroll(&page);
+        if self.offset >= page.pin.start {
+            page.covered = page.pin.len();
+        }
         if !page.strip.is_empty() {
-            page.pinned = height >= PIN_HEIGHT && self.offset > page.strip.start;
-            if page.pinned {
-                page.visible -= page.strip.len();
-                self.scroll(&page);
-            }
             let mut row = self.cursor;
             while !page.step_at.contains_key(&row)
                 && let Some(&owner) = page.enclosing.get(&row)
@@ -1310,10 +1332,17 @@ impl DetailState {
     /// Move the view as little as possible to show the item at the cursor.
     fn scroll(&mut self, page: &Page) {
         let end = page.item_end(self.cursor);
+        let top = if self.cursor >= page.pin.end {
+            self.cursor - page.pin.len()
+        } else if page.pin.contains(&self.cursor) {
+            page.pin.start
+        } else {
+            self.cursor
+        };
         self.offset = self
             .offset
             .max((end + 1).saturating_sub(page.visible))
-            .min(self.cursor)
+            .min(top)
             .min(page.lines.len().saturating_sub(page.visible));
     }
 
@@ -1321,12 +1350,8 @@ impl DetailState {
     pub fn draw(&self, page: &Page, screen: &mut Screen) -> String {
         let action = self.action(page);
         let available = screen.width.saturating_sub(3).max(1);
-        let pinned = if page.pinned {
-            page.strip.clone()
-        } else {
-            0..0
-        };
-        let shown = self.offset..page.lines.len().min(self.offset + page.visible);
+        let pinned = page.pin.clone().take(page.covered);
+        let shown = self.offset + page.covered..page.lines.len().min(self.offset + page.visible);
         for (y, index) in pinned.chain(shown).enumerate() {
             let (y, line) = (y + 2, &page.lines[index]);
             let current = index == self.cursor;
@@ -1385,7 +1410,8 @@ impl DetailState {
         }
         let (cursor, last) = (self.cursor, page.lines.len() - 1);
         let (focus, headings) = (&page.focus_stops, &page.heading_stops);
-        let half = (page.visible / 2).max(1);
+        let room = page.visible - page.covered;
+        let half = (room / 2).max(1);
         self.cursor = match key {
             Key::Char('[') | Key::ShiftUp => Page::before(headings, cursor).unwrap_or(cursor),
             Key::Char(']') | Key::ShiftDown => Page::after(headings, cursor).unwrap_or(cursor),
@@ -1404,10 +1430,10 @@ impl DetailState {
             Key::Up | Key::Char('k') => {
                 let previous = [focus, headings].map(|stops| Page::before(stops, cursor));
                 let previous = previous.into_iter().flatten().max().unwrap_or(0);
-                previous.max(self.offset.saturating_sub(half))
+                previous.max((self.offset + page.covered).saturating_sub(half))
             }
-            Key::PageDown => (cursor + page.visible).min(last),
-            Key::PageUp => cursor.saturating_sub(page.visible),
+            Key::PageDown => (cursor + room).min(last),
+            Key::PageUp => cursor.saturating_sub(room),
             _ => cursor,
         };
         true
@@ -1428,7 +1454,8 @@ impl DetailState {
 
     /// Scroll so that what the cursor just opened has room to show.
     fn reveal(&mut self, page: &Page) {
-        let top = self.cursor.saturating_sub(page.visible / 3);
+        let above = page.covered + (page.visible - page.covered) / 3;
+        let top = self.cursor.saturating_sub(above);
         self.offset = self.offset.max(top);
     }
 

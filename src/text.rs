@@ -366,6 +366,37 @@ pub fn number(value: Option<u64>) -> String {
     out
 }
 
+/// A token count for a column. Every count from 1,000 is in thousands with the
+/// same number of decimals, so that a longer number is a larger one.
+pub fn thousands(value: Option<u64>, decimals: u32) -> String {
+    let Some(tokens @ 1000..) = value else {
+        return number(value);
+    };
+    let scale = 10_u64.pow(decimals);
+    let unit = 1000 / scale;
+    let rounded = tokens.saturating_add(unit / 2) / unit;
+    let whole = number(Some(rounded / scale));
+    match decimals {
+        0 => format!("{whole}k"),
+        _ => format!(
+            "{whole}.{:0size$}k",
+            rounded % scale,
+            size = decimals as usize
+        ),
+    }
+}
+
+/// The share of input tokens read from the cache, rounded down so that only a
+/// fully cached input is 100%.
+pub fn cache_share(input: Option<u64>, cached: Option<u64>) -> String {
+    match (input, cached) {
+        (Some(input @ 1..), Some(cached)) if cached <= input => {
+            format!("{}%", u128::from(cached) * 100 / u128::from(input))
+        }
+        _ => "?".into(),
+    }
+}
+
 pub fn seconds(value: Option<f64>) -> String {
     value.map_or_else(|| "?".into(), |value| format!("{value:.1}s"))
 }

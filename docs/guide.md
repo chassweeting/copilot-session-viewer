@@ -142,8 +142,8 @@ lists the tools it called. Expand a row to read the whole message, then a tool c
 commands and results are cut to their first and last ten lines, and very long lines are shortened.
 
 The coloured strip shows the order of the work: your input, then the model's thinking and messages, its tool calls and
-their results. It stays at the top as you scroll if the terminal has at least 30 rows, and highlights the number of the
-selected request. Wider blocks mean more tokens, not more time, so a long wait takes no extra room. Widths are square
+their results. The number of the selected request is highlighted. The strip and the column titles stay at the top as you
+scroll, or only the titles if the terminal has fewer than 30 rows. Wider blocks mean more tokens, not more time, so a long wait takes no extra room. Widths are square
 roots, to keep small steps visible. Thinking and tool result sizes come from the log where it records them; the others are
 estimated from the length of the text. A `◆` in the **Child** row marks a request that started or messaged a subagent
 or child session, one for each. It is always the same width, because the child's tokens are not part of this input. The tool call
@@ -151,12 +151,17 @@ block is widened if needed to fit them.
 
 | Column | Meaning |
 |---|---|
-| Cached | Input tokens read from the cache, which cost much less |
-| New in | The rest of the input |
+| In | Input tokens: everything sent with the request, including the conversation so far |
+| Cache | Share of the input read from the cache, which costs much less |
+| New in | Input tokens that were not read from the cache |
 | Out | Output tokens, including any reasoning |
 | Credits | AI credits recorded for the request |
 | Model | Time the request took |
 | Tools | Time from the first tool call's start to the last one's end |
+
+The token columns here and in the lists are rounded to thousands (`k`) from 1,000 up, always with the same number of
+decimals in a column, so a longer number is a larger one. Cache is rounded down, so `100%` means all of it. Expand a row
+for the exact figures.
 
 Each request sends the whole conversation again, so ten short requests in a long session can add up to millions of input
 tokens. Narrow terminals drop some columns; expanding a row still shows those figures. Logs from older Copilot CLI
@@ -176,11 +181,11 @@ cancelled is listed with its reason but does not get a `≈` in the list of inpu
 The sizes on the left and the token columns on the right measure different things. For example:
 
 ```text
-≈ Compacted 221,670 → 41,388 tokens      Cached 0   New in 217,109   Out 2,720
+≈ Compacted 221,670 → 41,388 tokens      In 217k   Cache 0%   New in 217.1k   Out 2.7k
 ```
 
 - **221,670 → 41,388** is the size of the agent's whole context, before and after.
-- **217,109 in and 2,720 out** is what the one request that wrote the summary used. It read nearly the whole conversation,
+- **217k in and 2.7k out** is what the one request that wrote the summary used. It read nearly the whole conversation,
   so its input is close to the first size. They differ a little because Copilot CLI estimates the context sizes.
 
 The context afterwards is much larger than the summary, because it also holds the system prompt, the tool definitions and

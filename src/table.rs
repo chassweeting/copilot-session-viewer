@@ -5,7 +5,9 @@ use std::rc::Rc;
 use crate::call::Call;
 use crate::screen::Screen;
 use crate::session::{Input, session_elapsed};
-use crate::text::{cell_width, char_len, column, column_with, number, safe_text, wrap_cells};
+use crate::text::{
+    cache_share, cell_width, char_len, column, column_with, safe_text, thousands, wrap_cells,
+};
 
 /// Join as many of the non-empty parts as fit.
 pub fn footer(width: usize, parts: &[&str]) -> String {
@@ -116,7 +118,7 @@ pub fn hang(prefix: &str, chunks: Vec<String>) -> Vec<String> {
 }
 
 /// Values for every table column after the row number.
-pub fn table_values(item: &Input) -> [String; 9] {
+pub fn table_values(item: &Input) -> [String; 10] {
     let or = |text: String, fallback: &str| {
         if text.is_empty() {
             fallback.to_string()
@@ -124,6 +126,7 @@ pub fn table_values(item: &Input) -> [String; 9] {
             text
         }
     };
+    let input = item.total(|u| u.input);
     let timing = session_elapsed(item);
     let (bound, label) = match timing.label.strip_prefix('≥') {
         Some(label) => ("≥", label),
@@ -132,8 +135,9 @@ pub fn table_values(item: &Input) -> [String; 9] {
     [
         item.title(),
         or(item.models.join(","), "?"),
-        number(item.total(|u| u.input)),
-        number(item.total(|u| u.output)),
+        thousands(input, 0),
+        cache_share(input, item.total(|u| u.cache_read)),
+        thousands(item.total(|u| u.output), 1),
         match item.requests() {
             0 => "?".into(),
             count => count.to_string(),
@@ -145,11 +149,12 @@ pub fn table_values(item: &Input) -> [String; 9] {
     ]
 }
 
-const HEADERS: [&str; 10] = [
+const HEADERS: [&str; 11] = [
     "#",
     "Input",
     "Model(s)",
     "In",
+    "Cache",
     "Out",
     "Req",
     "Tool",
@@ -157,13 +162,13 @@ const HEADERS: [&str; 10] = [
     "",
     "Elapsed  ",
 ];
-const NUMERIC: [usize; 5] = [3, 4, 5, 6, 9];
-pub type TableLayout = [usize; 10];
+const NUMERIC: [usize; 6] = [3, 4, 5, 6, 7, 10];
+pub type TableLayout = [usize; 11];
 
 /// Column widths, or `None` when the terminal is too narrow for metrics.
 pub fn table_layout(items: &[Rc<Input>], width: usize) -> Option<TableLayout> {
-    let mut widths = [1, 10, 8, 2, 3, 3, 4, 6, 1, 4];
-    let mut desired = [0; 10];
+    let mut widths = [1, 10, 8, 2, 5, 3, 3, 4, 6, 1, 4];
+    let mut desired = [0; 11];
     for item in items {
         for (size, value) in desired[1..].iter_mut().zip(table_values(item)) {
             *size = (*size).max(cell_width(&value));
@@ -174,7 +179,7 @@ pub fn table_layout(items: &[Rc<Input>], width: usize) -> Option<TableLayout> {
         widths[i] = desired[i].max(HEADERS[i].len());
     }
     let mut remaining = width.checked_sub(widths.iter().sum::<usize>() + widths.len())?;
-    let flexible = [1, 1, 2, 7];
+    let flexible = [1, 1, 2, 8];
     while remaining > 0 && flexible.iter().any(|&i| widths[i] < desired[i]) {
         for i in flexible {
             if remaining > 0 && widths[i] < desired[i] {
@@ -187,7 +192,7 @@ pub fn table_layout(items: &[Rc<Input>], width: usize) -> Option<TableLayout> {
     Some(widths)
 }
 
-fn table_line(values: &[&str; 10], layout: &TableLayout) -> String {
+fn table_line(values: &[&str; 11], layout: &TableLayout) -> String {
     let cells: Vec<String> = values
         .iter()
         .zip(layout)
@@ -220,8 +225,8 @@ pub fn table_row(
     style: &RowStyle,
 ) -> String {
     let values = table_values(item);
-    let time = &values[8];
-    let suffix = format!(" {:1} {time:>size$}", values[7], size = style.time_width);
+    let time = &values[9];
+    let suffix = format!(" {:1} {time:>size$}", values[8], size = style.time_width);
     let available = match layout {
         Some(layout) => layout[1],
         None => width
@@ -240,7 +245,7 @@ pub fn table_row(
     let Some(layout) = layout else {
         return format!("{number}  {}{suffix}", column(&label, available));
     };
-    let mut cells = [""; 10];
+    let mut cells = [""; 11];
     cells[0] = number;
     for (cell, value) in cells[1..].iter_mut().zip(&values) {
         *cell = value;
