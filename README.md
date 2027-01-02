@@ -62,6 +62,7 @@ To check which version you have, run `copilot-sessions --version`.
 
 - [Guide](docs/guide.md): a legend for the icons, times and figures, plus some shortcuts. We try to keep the screens
   self-explanatory, so you may never need it
+- [Export](docs/export.md): read a session as JSON from a script or a coding agent
 - [Development](docs/development.md): build from source, try the demo sessions and find your way around the code
 
 ## Licence
