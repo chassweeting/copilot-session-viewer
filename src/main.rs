@@ -5,6 +5,7 @@ mod call;
 mod detail;
 mod ending;
 mod event;
+mod export;
 mod json;
 mod link;
 mod pattern;
@@ -44,7 +45,9 @@ positional arguments:
 
 options:
   -h, --help     show this help message and exit
-  -V, --version  show the version and exit";
+  -V, --version  show the version and exit
+
+Scripts and agents can read a session as JSON: see copilot-sessions export --help";
 
 fn run_app(screen: &mut Screen, direct_path: Option<&Path>) -> io::Result<()> {
     if let Some(path) = direct_path {
@@ -100,6 +103,10 @@ fn run(direct_path: Option<&Path>) -> io::Result<()> {
 }
 
 fn main() -> ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|arg| arg == "export") {
+        return export::main(args);
+    }
     let mut paths = Vec::new();
     let mut options = true;
     for arg in std::env::args_os().skip(1) {

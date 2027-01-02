@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::browse::browse;
+use crate::export;
+use crate::json::{self, Value};
 use crate::link::Starts;
 use crate::picker::{PickerFilter, SessionCache, choose_session, workspace_metadata};
 use crate::screen::{CYAN, Cell, Key, REVERSE, Screen, Terminal};
@@ -195,6 +197,11 @@ fn linked_sessions(dir: &TempDir) -> PathBuf {
                 6,
                 r#""phase":"final_answer","content":"**No blockers.**\nFinal detail.""#,
             ),
+            by_agent(event(
+                "assistant.message",
+                6,
+                r#""phase":"final_answer","content":"From a subagent.""#,
+            )),
             event("session.shutdown", 7, ""),
         ],
     );
@@ -2022,4 +2029,372 @@ fn a_compaction_follows_the_work_when_a_new_input_arrives_meanwhile() {
         .map(|input| input.steps.compactions().count())
         .collect();
     assert_eq!(counts, [1, 2]);
+}
+
+/// The output of `copilot-sessions export <log> <args>`, read back from its text.
+fn exported(log: &Path, args: &str) -> Value {
+    try_export(log, args).unwrap_or_else(|err| panic!("{args}: {err}"))
+}
+
+fn try_export(log: &Path, args: &str) -> Result<Value, String> {
+    let args = args.split_whitespace().map(Into::into);
+    let options = export::parse_options([log.into()].into_iter().chain(args))?.unwrap();
+    let value = export::export(&options).map_err(|err| err.to_string())?;
+    Ok(json::parse(value.to_json(0).as_bytes()).unwrap())
+}
+
+fn rows(value: &Value) -> &[Value] {
+    value.as_array().unwrap_or_default()
+}
+
+#[test]
+fn export_drills_from_an_input_to_a_call() {
+    let dir = TempDir::new();
+    let log = dir.session("log", &timeline_log());
+
+    let overview = exported(&log, "");
+    let input = &rows(&overview["inputs"])[0];
+    assert_eq!(input["input"].as_str(), Some("1"));
+    assert_eq!(input["ending"].as_str(), Some("answered"));
+    assert_eq!(input["requests"].as_u64(), Some(2));
+    assert_eq!(input["input_tokens"].as_u64(), Some(2000));
+    assert_eq!(input["credits"], Value::Int(5));
+
+    let input = exported(&log, "--input 1");
+    assert_eq!(rows(&input["files_edited"]).len(), 2);
+    let first = &rows(&input["steps"])[0];
+    assert_eq!(first["request"].as_u64(), Some(1));
+    assert_eq!(
+        first["message"].as_str(),
+        Some("I will **fix** the parser.")
+    );
+    let call_line = first["calls"].as_array().unwrap()[0]["line"]
+        .as_u64()
+        .unwrap();
+
+    let request = exported(&log, "--input 1 --request 1");
+    let calls = rows(&request["calls"]);
+    assert_eq!(
+        calls[0]["arguments"]["command"].as_str(),
+        Some("cd /work && make check")
+    );
+    assert!(calls[0]["result"].as_str().unwrap().starts_with("all good"));
+    assert!(
+        calls[1]["arguments"]
+            .as_str()
+            .unwrap()
+            .starts_with("*** Begin Patch")
+    );
+
+    // Either end of a call gives the whole call, and where it happened.
+    for line in [call_line, call_line + 1] {
+        let call = exported(&log, &format!("--line {line}"));
+        assert_eq!(call["input"].as_str(), Some("1"));
+        assert_eq!(call["request"].as_u64(), Some(1));
+        assert_eq!(call["arguments"], calls[0]["arguments"]);
+    }
+
+    for line in [call_line, call_line + 1] {
+        let only = exported(&log, &format!("--input 1 --lines {line} {line}"));
+        assert_eq!(rows(&only["steps"]).len(), 1);
+    }
+    let none = exported(&log, "--available");
+    assert_eq!(none["tool_snapshots"].as_array(), Some(&[][..]));
+}
+
+#[test]
+fn export_lists_messages_milestones_and_calls_in_log_order() {
+    let dir = TempDir::new();
+    let log = dir.session(
+        "log",
+        &[
+            event("session.start", 0, r#""selectedModel":"m1""#),
+            event("user.message", 1, r#""content":"Go""#),
+            event("assistant.turn_start", 2, ""),
+            call("a", 3, "bash", r#""command":"ls""#, r#""success":true"#),
+            message("", 5, r#""content":"Done""#),
+            event("session.model_change", 6, r#""newModel":"m2""#),
+        ],
+    );
+    let listed = |view: &str| -> Vec<(u64, String)> {
+        let export = exported(&log, view);
+        let row = |row: &Value| {
+            let kind = row["type"].as_str().unwrap();
+            (row["line"].as_u64().unwrap(), kind.to_string())
+        };
+        rows(&export["rows"]).iter().map(row).collect()
+    };
+    let expected = |rows: &[(u64, &str)]| -> Vec<(u64, String)> {
+        rows.iter()
+            .map(|(n, kind)| (*n, kind.to_string()))
+            .collect()
+    };
+    let timeline = [
+        (1, "session.start"),
+        (2, "user.message"),
+        (6, "assistant.message"),
+        (7, "session.model_change"),
+    ];
+    assert_eq!(listed("--timeline"), expected(&timeline));
+    assert_eq!(listed("--timeline --lines 2 6"), expected(&timeline[1..3]));
+    let calls: Vec<_> = listed("--activity")
+        .into_iter()
+        .filter(|(_, kind)| kind.starts_with("tool."))
+        .collect();
+    let both = [(4, "tool.execution_start"), (5, "tool.execution_complete")];
+    assert_eq!(calls, expected(&both));
+
+    let overview = exported(&log, "");
+    let milestones = rows(&overview["milestones"]);
+    assert_eq!(milestones[0]["selectedModel"].as_str(), Some("m1"));
+    assert_eq!(milestones[1]["newModel"].as_str(), Some("m2"));
+}
+
+#[test]
+fn export_numbers_subagents_and_child_sessions_under_their_input() {
+    let dir = TempDir::new();
+    let shared = r#""interactionId":"i""#;
+    let log = dir.session(
+        "log",
+        &[
+            event("user.message", 0, &format!(r#""content":"Hello",{shared}"#)),
+            event(
+                "user.message",
+                9,
+                r#""content":"Build it","interactionId":"j""#,
+            ),
+            event("assistant.turn_start", 10, r#""interactionId":"j""#),
+            call(
+                "t",
+                11,
+                "task",
+                r#""name":"checker","prompt":"Check it""#,
+                r#""success":true"#,
+            ),
+            by_agent(event("subagent.started", 12, r#""toolCallId":"t""#)),
+            by_agent(event(
+                "user.message",
+                13,
+                r#""content":"Check it","interactionId":"j""#,
+            )),
+            by_agent(event("assistant.turn_start", 14, r#""interactionId":"j""#)),
+            by_agent(message("", 15, r#""content":"Checking now.""#)),
+        ],
+    );
+    let child = |log: &Path| rows(&exported(log, "--input 2")["children"])[0].clone();
+    // A progress note is not a conclusion.
+    let working = child(&log);
+    assert_eq!(working["last_message"].as_str(), Some("Checking now."));
+    assert_eq!(working["conclusion"], Value::Null);
+
+    let answer = r#""content":"All checks passed.","phase":"final_answer""#;
+    let mut text = fs::read_to_string(&log).unwrap();
+    text += &by_agent(message("", 16, answer));
+    fs::write(&log, text).unwrap();
+    let child = child(&log);
+    assert_eq!(child["last_message"], Value::Null);
+    assert_eq!(child["conclusion"].as_str(), Some("All checks passed."));
+    let line = child["conclusion_line"].as_u64().unwrap();
+    let reply = exported(&log, &format!("--line {line}"));
+    assert_eq!(reply["text"].as_str(), Some("All checks passed."));
+
+    let overview = exported(&log, "");
+    let inputs = rows(&overview["inputs"]);
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(
+        rows(&inputs[1]["children"])[0]["input"].as_str(),
+        Some("2.1")
+    );
+    let child = exported(&log, "--input 2.1");
+    assert_eq!(child["text"].as_str(), Some("Check it"));
+
+    let parent = linked_sessions(&dir);
+    let input = exported(&parent, "--input 1");
+    let child = &rows(&input["children"])[0];
+    assert_eq!(child["session"].as_str(), Some(CHILD));
+    let conclusion = child["conclusion"].as_str().unwrap();
+    assert!(conclusion.ends_with("Final detail."), "{conclusion}");
+    let error = try_export(&parent, "--input 1.1").unwrap_err();
+    assert!(
+        error.contains("another session") && error.contains(CHILD),
+        "{error}"
+    );
+}
+
+#[test]
+fn export_says_how_much_text_it_left_out_and_full_restores_it() {
+    let dir = TempDir::new();
+    let output = format!("first{}last", "é".repeat(3_000));
+    let log = dir.session(
+        "log",
+        &[
+            event("user.message", 0, r#""content":"Go""#),
+            event("assistant.turn_start", 1, ""),
+            request("one", 2),
+            message(
+                "one",
+                3,
+                r#""content":"","toolRequests":[{"toolCallId":"a"}]"#,
+            ),
+            call(
+                "a",
+                2,
+                "bash",
+                &format!(r#""description":"{}","command":"make""#, "d".repeat(400)),
+                &format!(r#""success":true,"result":{{"content":"{output}"}}"#),
+            ),
+        ],
+    );
+    let calls = |args: &str| rows(&exported(&log, args)["calls"])[0].clone();
+    let short = calls("--input 1 --request 1");
+    let text = short["result"].as_str().unwrap();
+    assert!(
+        text.starts_with("first") && text.ends_with("last"),
+        "{text}"
+    );
+    assert_eq!(short["result_omitted_characters"].as_u64(), Some(1_009));
+
+    assert_eq!(short["target_omitted_characters"].as_u64(), Some(100));
+
+    let full = calls("--input 1 --request 1 --full");
+    assert_eq!(full["target"].as_str().map(str::len), Some(400));
+    assert_eq!(full["result"].as_str(), Some(&*output));
+    assert!(full.get("result_omitted_characters").is_none());
+}
+
+#[test]
+fn export_leaves_out_private_text() {
+    let dir = TempDir::new();
+    let denied = r#""success":false,"error":{"code":"denied","message":"private detail"}"#;
+    let log = dir.session(
+        "log",
+        &[
+            event("user.message", 0, r#""content":"Go""#),
+            event("assistant.turn_start", 1, ""),
+            request("one", 2),
+            message(
+                "one",
+                3,
+                r#""content":"Hi","reasoningText":"private thought","toolRequests":[{"toolCallId":"a","name":"skill"}]"#,
+            ),
+            call("a", 4, "skill", r#""skill":"review""#, denied),
+            event("model.response", 6, r#""text":"private prompt""#),
+            event("user.message", 7, r#""content":"<system_reminder>private reminder""#),
+            event("user.message", 8, r#""source":"memory","content":"private memory""#),
+        ],
+    );
+    let mut views: Vec<String> = (1..=9)
+        .map(|line| format!("--line {line} --full"))
+        .collect();
+    let others = [
+        "",
+        "--input 1",
+        "--input 1 --request 1",
+        "--evidence",
+        "--activity",
+    ];
+    views.extend(others.map(|view| format!("{view} --full")));
+    for view in &views {
+        let text = exported(&log, view).to_json(0);
+        assert!(!text.contains("private"), "{view}: {text}");
+    }
+    let hidden = exported(&log, "--line 7");
+    assert_eq!(rows(&hidden["fields"])[0].as_str(), Some("text"));
+    assert_eq!(exported(&log, "--line 5")["denied"].as_bool(), Some(true));
+    for line in [8, 9] {
+        let added = exported(&log, &format!("--line {line}"));
+        assert_eq!(added["added_by_copilot"].as_bool(), Some(true));
+    }
+}
+
+#[test]
+fn export_evidence_covers_unclaimed_calls_open_shells_and_children() {
+    let dir = TempDir::new();
+    let parent = linked_sessions(&dir);
+    let background = |id: &str, second| {
+        let result = format!(
+            r#""success":true,"result":{{"content":"<command started in background with shellId: {id}>"}}"#
+        );
+        call(
+            &format!("s{id}"),
+            second,
+            "bash",
+            r#""command":"serve""#,
+            &result,
+        )
+    };
+    let stop = r#""success":true,"result":{"content":"<command with id: stopped stopped>"}"#;
+    let notice = r#""kind":{"type":"shell_completed","shellId":"noticed"},"content":"""#;
+    let more = [
+        background("open", 10),
+        background("stopped", 12),
+        background("noticed", 14),
+        call("x", 16, "stop_bash", r#""shellId":"stopped""#, stop),
+        event("system.notification", 18, notice),
+    ];
+    append(&parent, &more.concat());
+    // A call before the first input belongs to none.
+    let text = fs::read_to_string(&parent).unwrap();
+    let early = event(
+        "tool.execution_start",
+        0,
+        r#""toolName":"view","toolCallId":"early""#,
+    );
+    fs::write(&parent, early + &text).unwrap();
+
+    let evidence = exported(&parent, "--evidence");
+    let sessions = rows(&evidence["sessions"]);
+    let found: Vec<_> = sessions
+        .iter()
+        .flat_map(|session| rows(&session["observations"]))
+        .map(|row| (row["status"].as_str().unwrap(), row["shell"].as_str()))
+        .collect();
+    let expected = [
+        ("no_completion", None),
+        ("background_no_completion", Some("open")),
+        ("no_completion", None),
+    ];
+    assert_eq!(found, expected);
+    assert_eq!(rows(&evidence["links"])[0]["child"].as_str(), Some(CHILD));
+
+    fs::remove_dir_all(dir.0.join(CHILD)).unwrap();
+    let evidence = exported(&parent, "--evidence");
+    let gaps = rows(&evidence["coverage"]);
+    let missing = |gap: &Value| gap["issue"].as_str().unwrap().contains("log is missing");
+    assert!(gaps.iter().any(missing));
+}
+
+#[test]
+fn export_escapes_control_characters() {
+    let dir = TempDir::new();
+    let text = r#"a\u001b[2J\u202e\u0085\nb\\\""#;
+    let data = format!(r#""content":"{text}""#);
+    let log = dir.session("log", &[event("user.message", 0, &data)]);
+    let options = export::parse_options([log.into(), "--line".into(), "1".into()].into_iter());
+    let value = export::export(&options.unwrap().unwrap()).unwrap();
+    let written = value.to_json(0);
+    let raw = |c: char| c.is_control() && c != '\n' || c == '\u{202e}';
+    assert!(!written.contains(raw), "{written:?}");
+    assert_eq!(json::parse(written.as_bytes()).unwrap(), value);
+}
+
+#[test]
+fn export_explains_bad_arguments() {
+    let dir = TempDir::new();
+    let log = dir.session("log", &timeline_log());
+    for (args, expected) in [
+        ("--input 2", "no input 2; the session has 1"),
+        ("--input 1 --request 3", "no request 3; input 1 has 2"),
+        ("--line 99", "no line 99; the log has 11"),
+        ("--request 1", "--request needs --input"),
+        ("--timeline --evidence", "choose only one view"),
+        ("--lines 1 2", "--lines needs --input, --timeline"),
+        ("--timeline --lines 3 2", "--lines needs the first line"),
+        ("--line 0", "--line needs a number from 1, not 0"),
+        ("--input", "--input needs a number"),
+        ("--nope", "unrecognized arguments: --nope"),
+    ] {
+        let error = try_export(&log, args).unwrap_err();
+        assert!(error.contains(expected), "{args}: {error}");
+    }
 }

@@ -1,6 +1,9 @@
-//! A small JSON reader for event logs.
+//! A small JSON reader for event logs, and a writer for exports.
 
+use std::fmt::Write;
 use std::ops::Index;
+
+use crate::text::is_control;
 
 /// Deeper nesting is rejected rather than risking the stack.
 const MAX_DEPTH: usize = 200;
@@ -74,6 +77,119 @@ impl Value {
         found
             .map(|(_, value)| std::mem::take(value))
             .unwrap_or_default()
+    }
+}
+
+/// Lists and objects that fit in this many bytes stay on one line.
+const LINE: usize = 100;
+
+fn write_string(text: &str, out: &mut String) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            // Keeps logged text from controlling a terminal.
+            c if is_control(c) => {
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    let _ = write!(out, "\\u{unit:04x}");
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+impl Value {
+    /// This value as indented JSON.
+    pub fn to_json(&self, depth: usize) -> String {
+        let (open, close, items): (_, _, Vec<String>) = match self {
+            Value::Null => return "null".into(),
+            Value::Bool(value) => return value.to_string(),
+            Value::Int(value) => return value.to_string(),
+            Value::Float(value) if value.is_finite() => return value.to_string(),
+            Value::Float(_) => return "null".into(),
+            Value::String(text) => {
+                let mut out = String::new();
+                write_string(text, &mut out);
+                return out;
+            }
+            Value::Array(items) => {
+                let items = items.iter().map(|item| item.to_json(depth + 1));
+                ('[', ']', items.collect())
+            }
+            Value::Object(fields) => {
+                let fields = fields.iter().map(|(key, value)| {
+                    let mut out = String::new();
+                    write_string(key, &mut out);
+                    out + ": " + &value.to_json(depth + 1)
+                });
+                ('{', '}', fields.collect())
+            }
+        };
+        let length: usize = items.iter().map(|item| item.len() + 2).sum();
+        if length <= LINE && !items.iter().any(|item| item.contains('\n')) {
+            return format!("{open}{}{close}", items.join(", "));
+        }
+        let space = "  ".repeat(depth + 1);
+        let items = items.join(&format!(",\n{space}"));
+        format!("{open}\n{space}{items}\n{}{close}", "  ".repeat(depth))
+    }
+}
+
+impl From<&str> for Value {
+    fn from(text: &str) -> Self {
+        Value::String(text.into())
+    }
+}
+
+impl From<String> for Value {
+    fn from(text: String) -> Self {
+        Value::String(text)
+    }
+}
+
+impl From<bool> for Value {
+    fn from(value: bool) -> Self {
+        Value::Bool(value)
+    }
+}
+
+impl From<i64> for Value {
+    fn from(value: i64) -> Self {
+        Value::Int(value)
+    }
+}
+
+impl From<u64> for Value {
+    fn from(value: u64) -> Self {
+        Value::Int(value.try_into().unwrap_or(i64::MAX))
+    }
+}
+
+impl From<usize> for Value {
+    fn from(value: usize) -> Self {
+        (value as u64).into()
+    }
+}
+
+impl From<f64> for Value {
+    fn from(value: f64) -> Self {
+        Value::Float(value)
+    }
+}
+
+impl<T: Into<Value>> From<Option<T>> for Value {
+    fn from(value: Option<T>) -> Self {
+        value.map_or(Value::Null, Into::into)
+    }
+}
+
+impl<T: Into<Value>> From<Vec<T>> for Value {
+    fn from(items: Vec<T>) -> Self {
+        Value::Array(items.into_iter().map(Into::into).collect())
     }
 }
 

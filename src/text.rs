@@ -12,7 +12,7 @@ fn in_table(c: char, table: &[(u32, u32)]) -> bool {
     table.get(at).is_some_and(|&(start, _)| start <= code)
 }
 
-fn is_control(c: char) -> bool {
+pub fn is_control(c: char) -> bool {
     if c.is_ascii() {
         return c.is_ascii_control();
     }

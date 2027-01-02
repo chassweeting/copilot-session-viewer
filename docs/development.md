@@ -28,6 +28,7 @@ HOME="$PWD/demo" copilot-sessions
 | `event`, `call`, `step`, `shell`, `session` | Read a log and link inputs, model requests, tool calls and child sessions |
 | `picker`, `browse`, `detail`, `table`, `search` | The views and their search field |
 | `screen`, `tty`, `sys` | Cell buffer, terminal input and output, system calls |
+| `export` | The JSON that `copilot-sessions export` prints |
 | `json`, `pattern`, `time`, `text`, `unicode` | Small replacements for library features |
 
 `pattern` supports only the regular expression syntax used here and panics on anything else.

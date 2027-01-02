@@ -700,7 +700,7 @@ impl ChildReader {
                 "Child log does not begin with the linked session ID.",
             ));
         }
-        if kind == "assistant.message" && is_final(data) {
+        if kind == "assistant.message" && is_final(data) && !event.subagent {
             let content = data["content"].as_str().unwrap_or("");
             let lines: Vec<_> = split_lines(content).into_iter().map(safe_text).collect();
             let text = lines.join("\n").trim().to_string();
